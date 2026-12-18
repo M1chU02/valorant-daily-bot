@@ -1,0 +1,291 @@
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  Client,
+  Events,
+  GatewayIntentBits,
+  MessageFlags,
+} from "discord.js";
+import { randomUUID } from "node:crypto";
+import { config, validateConfig } from "./config.js";
+import { openDb } from "./db.js";
+import { createProvider, ProviderError } from "./provider.js";
+import {
+  localDate,
+  previousDate,
+  normalizeRiotId,
+  periodRange,
+} from "./stats.js";
+import { statEmbed, safeText } from "./embeds.js";
+
+validateConfig();
+const db = openDb(config.dbPath);
+const provider = createProvider(config);
+const client = new Client({
+  intents: [GatewayIntentBits.Guilds],
+  allowedMentions: { parse: [] },
+});
+const pending = new Map();
+const lastRequest = new Map();
+const busy = new Set();
+const hidden = MessageFlags.Ephemeral;
+
+function publicError(error) {
+  if (error instanceof ProviderError) return error.message;
+  console.error("Operation failed:", error.name);
+  return "Something went wrong. Please try again later.";
+}
+
+client.on(Events.InteractionCreate, async (interaction) => {
+  if (!interaction.inGuild() || interaction.guildId !== config.guildId) return;
+  const user = interaction.user.id;
+  try {
+    if (interaction.isChatInputCommand()) {
+      if (interaction.commandName === "register") {
+        let riot;
+        try {
+          riot = normalizeRiotId(
+            interaction.options.getString("nickname", true),
+            interaction.options.getString("tag", true),
+          );
+        } catch (e) {
+          await interaction.reply({ content: e.message, flags: hidden });
+          return;
+        }
+        // Obtain consent before fetching any player data.
+        for (const [id, request] of pending)
+          if (request.user === user) pending.delete(id);
+        const id = randomUUID();
+        pending.set(id, { user, riot, expires: Date.now() + 300000 });
+        const row = new ActionRowBuilder().addComponents(
+          new ButtonBuilder()
+            .setCustomId("consent:" + id)
+            .setLabel("This is my account — I consent")
+            .setStyle(ButtonStyle.Success),
+          new ButtonBuilder()
+            .setCustomId("cancel:" + id)
+            .setLabel("Cancel")
+            .setStyle(ButtonStyle.Secondary),
+        );
+        await interaction.reply({
+          flags: hidden,
+          components: [row],
+          content:
+            "You are linking the account **" +
+            safeText(riot.name) +
+            "#" +
+            safeText(riot.tag) +
+            "**. Confirm that this is your own account and that you consent to retrieving and publishing your match summary on this Discord server. " +
+            "You can withdraw consent using /unregister. " +
+            (config.source === "demo"
+              ? "Demo mode: no data is retrieved from Riot."
+              : "Private testing: data comes from the unofficial HenrikDev API; entering a nickname does not verify your Riot identity."),
+        });
+        return;
+      }
+      if (interaction.commandName === "unregister") {
+        if (busy.has(user)) {
+          await interaction.reply({
+            content:
+              "Please wait for the current operation to finish and try again.",
+            flags: hidden,
+          });
+          return;
+        }
+        for (const [id, request] of pending)
+          if (request.user === user) pending.delete(id);
+        const removed = db.remove(user);
+        await interaction.reply({
+          flags: hidden,
+          content: removed
+            ? "Account unlinked. The bot will no longer retrieve your stats. Previous messages remain in the channel."
+            : "You have no linked account.",
+        });
+        return;
+      }
+      if (interaction.commandName === "stats") {
+        const profile = db.get(user, config.source);
+        if (!profile) {
+          await interaction.reply({
+            content: "Please use /register first.",
+            flags: hidden,
+          });
+          return;
+        }
+        if (
+          busy.has(user) ||
+          (lastRequest.get(user) || 0) > Date.now() - 30000
+        ) {
+          await interaction.reply({
+            content: "Please wait before making another request (30 seconds).",
+            flags: hidden,
+          });
+          return;
+        }
+        busy.add(user);
+        lastRequest.set(user, Date.now());
+        try {
+          await interaction.deferReply();
+          const period = interaction.options.getString("period") || "today";
+          const { startDate, endDate } = periodRange(
+            period,
+            Date.now(),
+            config.timezone,
+          );
+          const stats = await provider.range(profile, startDate, endDate);
+          await interaction.editReply({
+            embeds: [statEmbed(profile, startDate, endDate, stats, config)],
+          });
+        } finally {
+          busy.delete(user);
+        }
+        return;
+      }
+    }
+    if (
+      interaction.isButton() &&
+      /^(consent|cancel):/.test(interaction.customId)
+    ) {
+      const [action, id] = interaction.customId.split(":");
+      const request = pending.get(id);
+      if (!request || request.expires < Date.now() || request.user !== user) {
+        await interaction.reply({
+          flags: hidden,
+          content: "Confirmation expired. Please use /register again.",
+        });
+        return;
+      }
+      if (busy.has(user)) {
+        await interaction.reply({
+          flags: hidden,
+          content: "Please wait for the current operation to finish.",
+        });
+        return;
+      }
+      pending.delete(id);
+      if (action === "cancel") {
+        await interaction.update({
+          content: "Cancelled. No data was retrieved.",
+          components: [],
+        });
+        return;
+      }
+      busy.add(user);
+      try {
+        await interaction.update({
+          content: "Checking your account…",
+          components: [],
+        });
+        const profile = await provider.account(request.riot);
+        const owner = db.owner(profile.puuid);
+        if (owner && owner.discord_id !== user) {
+          await interaction.editReply({
+            content:
+              "This Riot ID is already linked to another Discord account.",
+          });
+          return;
+        }
+        db.register(user, profile, config.source);
+        await interaction.editReply({
+          content:
+            "Linked **" +
+            safeText(profile.name) +
+            "#" +
+            safeText(profile.tag) +
+            "**. Use /stats to view your results." +
+            (config.source === "demo" ? " (DEMO)" : ""),
+        });
+      } finally {
+        busy.delete(user);
+      }
+    }
+  } catch (error) {
+    const content = publicError(error);
+    try {
+      if (interaction.deferred || interaction.replied)
+        await interaction.editReply({ content, components: [] });
+      else await interaction.reply({ flags: hidden, content });
+    } catch {
+      console.error("Failed to respond to the interaction.");
+    }
+  }
+});
+
+let reporting = false;
+async function automaticReport() {
+  const now = new Date();
+  for (const [id, request] of pending)
+    if (request.expires < +now) pending.delete(id);
+  for (const [id, time] of lastRequest)
+    if (time < +now - 600000) lastRequest.delete(id);
+  if (!config.channelId || reporting || !client.isReady()) return;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: config.timezone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const hh = Number(parts.find((p) => p.type === "hour").value);
+  const mm = Number(parts.find((p) => p.type === "minute").value);
+  // 00:30–00:59 local time, including after restarts and DST changes.
+  if (hh !== 0 || mm < 30) return;
+  reporting = true;
+  try {
+    const date = previousDate(localDate(now, config.timezone));
+    const channel = await client.channels.fetch(config.channelId);
+    if (!channel?.isSendable() || channel.guildId !== config.guildId)
+      throw new Error("Invalid report channel");
+    for (const p of db.list(config.source)) {
+      if (db.sent(date, p.discord_id) || busy.has(p.discord_id)) continue;
+      busy.add(p.discord_id);
+      try {
+        // Do not publish reports for users who have left the server.
+        const guild = await client.guilds.fetch(config.guildId);
+        await guild.members.fetch({ user: p.discord_id, force: true });
+        const stats = await provider.daily(p, date);
+        if (!stats.complete) {
+          console.warn("Incomplete report; will retry.");
+          continue;
+        }
+        await channel.send({
+          embeds: [statEmbed(p, date, date, stats, config)],
+        });
+        db.markSent(date, p.discord_id);
+      } catch (error) {
+        if (error.code === 10007) db.remove(p.discord_id);
+        else console.warn("Report was not published:", error.name);
+      } finally {
+        busy.delete(p.discord_id);
+      }
+    }
+    const cutoff = new Date(+now - 30 * 86400000).toISOString().slice(0, 10);
+    db.pruneReports(cutoff);
+  } finally {
+    reporting = false;
+  }
+}
+
+let timer;
+client.once(Events.ClientReady, (ready) => {
+  console.log(
+    "Bot online: " + ready.user.username + " (" + config.source + ")",
+  );
+  const tick = () =>
+    automaticReport().catch((error) =>
+      console.error("Report error:", error.name),
+    );
+  timer = setInterval(tick, 60000);
+  tick();
+});
+
+process.once("SIGINT", shutdown);
+process.once("SIGTERM", shutdown);
+function shutdown() {
+  clearInterval(timer);
+  client.destroy();
+  db.close();
+  process.exit(0);
+}
+
+await client.login(config.token);

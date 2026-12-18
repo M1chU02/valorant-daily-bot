@@ -1,0 +1,17 @@
+{
+  "name": "valorant-daily-bot",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/bot.js",
+    "commands": "node --env-file-if-exists=.env src/commands.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "discord.js": "^14.26.4"
+  }
+}

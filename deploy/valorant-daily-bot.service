@@ -1,0 +1,17 @@
+[Unit]
+Description=Valorant Daily Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=valorant-bot
+WorkingDirectory=/opt/valorant-daily-bot
+ExecStart=/usr/bin/node --env-file-if-exists=.env src/bot.js
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

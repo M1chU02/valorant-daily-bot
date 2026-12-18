@@ -1,0 +1,229 @@
+# Valorant Daily Bot
+
+Version 0.3.0. A small Discord bot built with Node.js, discord.js, and SQLite. It supports one private Discord server. Demo mode is enabled by default so that you can test the bot without using real player data.
+
+## Features and commands
+
+| Command                             | Description                                                                                          |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `/register nickname:M1chU tag:#EUW` | Link your own Riot ID to Discord and confirm your consent.                                           |
+| `/stats`                            | Show today's match summary in the current channel.                                                   |
+| `/stats period:Today`               | Same as `/stats` without an option.                                                                  |
+| `/stats period:Yesterday`           | Show results from the previous calendar day.                                                         |
+| `/stats period:Last 7 days`         | Show the combined results for today and the previous six calendar days, including a daily breakdown. |
+| `/unregister`                       | Unlink your Riot ID and withdraw consent.                                                            |
+
+The `period` option is optional. Discord displays three choices; their internal values are `today`, `yesterday`, and `7d`. Both ends of the date range are inclusive. Dates use the `TZ_NAME` time zone (default: `Europe/Warsaw`). For example, on December 18, the last seven days cover December 12–18.
+
+If you set `STATS_CHANNEL_ID`, the bot automatically publishes each linked player's previous-day summary between 00:30 and 00:59 local time. Reports are disabled by default. Published report dates are stored in SQLite to avoid routine duplicates. Match dates are based on the time a match starts. Matches that start before midnight but finish after the automatic report is published may be missing from that report.
+
+By default, the bot counts competitive matches (`MATCH_MODE=competitive`). Set `MATCH_MODE=all` to include matches with a clear two-team outcome. Deathmatch and unfinished matches without an outcome are not counted as wins or losses. Draws are reported separately. Win rate = total wins / (wins + losses + draws), not the average of daily percentages.
+
+## 1. Set up your Discord application
+
+### Create the application
+
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications).
+2. Select **New Application**, enter a name such as **Valorant Daily Bot**, and create the application.
+3. In **General Information**, copy the **Application ID**. This is your `DISCORD_CLIENT_ID`.
+4. In **Bot**, select **Reset Token** to generate your bot token and copy it immediately. Put it in `DISCORD_TOKEN` in your local `.env` file.
+5. The bot uses only the standard Guilds Gateway intent. Leave the privileged Gateway intents disabled. The bot does not require Administrator permissions.
+6. Leave **Interactions Endpoint URL** empty. This project uses the Discord Gateway, not an HTTP interactions endpoint. A public key, client secret, public URL, and ngrok are not needed.
+
+### Install the bot on your server
+
+1. Open **Installation**.
+2. Enable **Guild Install**. User Install is not needed for this project.
+3. Set **Install Link** to **Discord Provided Link**.
+4. Under **Default Install Settings → Guild Install**, add the scopes `bot` and `applications.commands`.
+5. Grant **View Channels**, **Send Messages**, and **Embed Links**.
+6. Save the settings and open the generated installation link. Choose your test server and authorize the application. You must have permission to manage the selected server.
+7. Make sure the bot is allowed to view and send messages in the intended channel. Channel-specific permission overrides can affect the bot's access.
+
+See the [Discord first bot tutorial](https://docs.discord.com/developers/quick-start/getting-started) for the appearance of these settings. The example in that tutorial uses HTTP interactions; this project uses the Gateway instead.
+
+### Obtain your server and channel IDs
+
+1. In the Discord desktop app, go to **User Settings → Advanced** and enable **Developer Mode**.
+2. Right-click the server icon, choose **Copy Server ID**, and place that ID in `DISCORD_GUILD_ID`.
+3. If you want automatic reports, right-click the desired text channel, choose **Copy Channel ID**, and place that ID in `STATS_CHANNEL_ID`. Otherwise, leave it empty.
+
+The IDs are not API secrets. Your bot token and API key are secrets. Never commit or share the `.env` file.
+
+## 2. Run locally in VS Code
+
+Required: Node.js 22.13 or newer. Node.js 24 LTS is recommended.
+
+Extract the ZIP archive, open the project folder in VS Code, and run:
+
+```bash
+npm ci
+npm test
+```
+
+Create your local settings file from the template.
+
+PowerShell:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Linux / macOS:
+
+```bash
+cp .env.example .env
+```
+
+Fill in your credentials in `.env`:
+
+```env
+DISCORD_TOKEN=YOUR_DISCORD_BOT_TOKEN
+DISCORD_CLIENT_ID=YOUR_APPLICATION_ID
+DISCORD_GUILD_ID=YOUR_DISCORD_SERVER_ID
+
+DATA_SOURCE=demo
+HENRIK_API_KEY=
+
+MATCH_MODE=competitive
+PLATFORM=pc
+TZ_NAME=Europe/Warsaw
+
+STATS_CHANNEL_ID=
+DB_PATH=./data/bot.sqlite
+```
+
+Replace the placeholder values and keep `DATA_SOURCE=demo` initially. Demo results are explicitly marked as samples. No HenrikDev or Riot API key is required to test the Discord commands in demo mode.
+
+Register the commands and start the bot:
+
+```bash
+npm run commands
+npm start
+```
+
+Expected console output:
+
+```text
+Slash commands registered on the Discord server.
+Bot online: Valorant Daily Bot (demo)
+```
+
+Use `/register` in your Discord test server, confirm the account-linking message, and try `/stats` with each of the available period options.
+
+The command registration script replaces this application's guild-specific command list on the configured server. Run it again whenever command definitions change. Leave the Node.js process running to keep the bot online. Press Ctrl+C to stop it.
+
+## 3. Match data provider and player privacy
+
+Tracker Network does not permit scraping its Valorant pages ([official forum response](https://feedback.tracker.gg/t/web-scraping-with-selenium-not-working/50356)). This project does not scrape Tracker or bypass its protections.
+
+The official Riot Valorant API requires an approved production application and Riot Sign On (RSO). A regular developer or personal key does not grant access to the Valorant match API. See the [Valorant developer policies](https://developer.riotgames.com/docs/valorant) and the [Riot developer FAQ](https://developer.riotgames.com/docs/faqs). Register your product with Riot before using player data, obtain the appropriate authorization, and complete RSO integration for official access. The current bot is a demo-first prototype and does not implement RSO.
+
+### Experimental HenrikDev API adapter
+
+HenrikDev is an unofficial third-party API. Its Basic tier allows 30 requests per minute and is intended, among other uses, for private Discord bots. HenrikDev requires players' consent. The current consent button is a declaration, not an RSO identity verification mechanism. This adapter does not meet the full requirements of the official Riot integration.
+
+Do not deploy the experimental integration publicly. Only use real player data if the intended use is authorized and actual account owners have agreed to it. Otherwise, remain in demo mode while you prepare the official integration.
+
+To obtain a HenrikDev key for authorized testing:
+
+1. Review the [HenrikDev API repository](https://github.com/Henrik-3/unofficial-valorant-api) and its terms.
+2. Visit the [API dashboard](https://api.henrikdev.xyz/dashboard/) and sign in. Join the HenrikDev support Discord as required for key creation.
+3. In the key management section, generate a **Basic Key** and describe your actual use case. Example: "A private Discord bot that shows daily and weekly match summaries for consenting players."
+4. Copy the generated key into `HENRIK_API_KEY` in your local `.env`.
+5. Once you have the necessary authorization for real data, change `DATA_SOURCE` to `henrik` and restart the bot.
+
+```env
+DATA_SOURCE=henrik
+HENRIK_API_KEY=YOUR_AUTHORIZED_HENRIKDEV_API_KEY
+```
+
+Users must run `/register` again when switching from demo mode to HenrikDev. Demo registration does not grant consent to retrieve real player data.
+
+Provider documentation: [HenrikDev API docs](https://docs.henrikdev.xyz/).
+
+### How match history works
+
+The adapter retrieves the account through `/valorant/v2/account/{name}/{tag}` and looks up matches by PUUID through `/valorant/v4/by-puuid/matches/{region}/{platform}/{puuid}`. PUUID is the stable player identifier. Choose `pc` or `console` in the `PLATFORM` setting.
+
+Requests are queued with a minimum 2.2-second interval and HTTP 429 responses are handled. The bot retrieves up to twelve pages of ten matches, verifies dates, and removes duplicates. The weekly summary uses one traversal of match history instead of seven separate daily queries.
+
+If history is incomplete, pages repeat, the pagination limit is reached, or an API request fails partway through retrieval, the bot displays a warning. A day without confirmed results in an incomplete report is labeled "no confirmed data" instead of being presented as 0:0.
+
+Pagination and match parsing have been tested using mock responses only. Actual API behavior must be verified with authorized credentials because the unofficial API may change.
+
+### Stored data
+
+The SQLite database stores only the linked Discord ID, PUUID, player name, tag, region, data source, consent timestamp, and report delivery records. It does not store full match history or the details of other players.
+
+Unlinking deletes the account association but does not delete messages already posted on Discord. Keep the database in a directory accessible only to the bot owner or service user. The bot checks current server membership before publishing an automatic report. Official Riot access requires replacing the experimental adapter and the self-declared ownership confirmation with authenticated RSO linking.
+
+## 4. Free hosting
+
+One possible host is [Oracle Cloud Infrastructure Always Free](https://www.oracle.com/cloud/free/). Choose an eligible Ubuntu VM, such as a VM.Standard.A1.Flex instance with 1 OCPU and 2 GB RAM, and an eligible Always Free volume if available in your home region. Do not select paid resources if you want to avoid charges.
+
+A payment card may be required for account verification. Check availability, limits, and the provider's rules for reclaiming idle instances. Keep a database backup. See [Oracle's Always Free resource documentation](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm).
+
+On Ubuntu:
+
+1. Install Node.js 24 LTS from the [official Node.js website](https://nodejs.org/en/download).
+2. Transfer the project and the private `.env` over SFTP or SSH. Do not copy `node_modules` or publish secrets in a repository.
+3. Run `npm ci`, then `npm run commands` in the project directory.
+4. Run `npm start` to test the bot.
+5. Stop the foreground process. To restart automatically after a crash or machine reboot, use the example systemd service in `deploy/valorant-daily-bot.service`. Create a dedicated service user; adjust the User, WorkingDirectory, and Node.js executable path. Give this user the necessary permissions to the project and its data directory. Restrict `.env` permissions to 600.
+6. Place the configured service file in `/etc/systemd/system/valorant-daily-bot.service` and run:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now valorant-daily-bot
+sudo systemctl status valorant-daily-bot
+sudo journalctl -u valorant-daily-bot -f
+```
+
+Do not run two bot instances for the same database and server; this may duplicate automatic reports. Back up SQLite regularly, preferably with the service stopped. The bot makes outbound connections to Discord and does not need a public HTTP port.
+
+Cloudflare Workers and D1 are another possibility, but they would require a different architecture based on Discord HTTPS interactions and scheduled triggers. The current Node.js bot cannot be deployed directly as a Cloudflare Worker.
+
+## 5. Project structure
+
+```text
+valorant-daily-bot/
+  src/
+    bot.js                   Interaction handling, consent and automatic reports
+    commands.js              Slash command registration
+    command-definitions.js   Command and period option definitions
+    config.js                Configuration and validation
+    db.js                    Persistent account associations in SQLite
+    embeds.js                Daily and weekly Discord report formatting
+    provider.js              Demo and experimental HenrikDev data providers
+    stats.js                 Match summaries and calendar date helpers
+  test/                      Unit tests and mock API response tests
+  deploy/                    Example systemd service
+  .env.example               Environment variable template
+  .gitignore
+  package.json
+  package-lock.json
+  README.md
+```
+
+Never share `DISCORD_TOKEN`, `HENRIK_API_KEY`, or your private `.env`. If a secret is exposed, regenerate it in the appropriate provider dashboard and update the local configuration.
+
+## 6. Upgrade from v0.1.0 or v0.2.0
+
+Stop the bot. Keep your existing `.env` and `data/` directory, especially the SQLite database. Replace the project source files with this version. No database migration or account re-registration is required if the data source remains the same.
+
+In v0.3.0, all project documentation, bot messages, command descriptions, comments, and tests are in English. The slash command options `nick` and `okres` are now `nickname` and `period`. Re-register the commands so Discord displays the updated option names and labels.
+
+```bash
+npm ci
+npm run commands
+npm start
+```
+
+If you use systemd, restart the service after updating instead of starting another bot process manually.
+
+## 7. Release status
+
+All 19 local tests pass. Tests cover match outcomes, calendar dates and daylight saving time, daily and weekly summaries, deduplication, account linking and withdrawal of consent, pagination, API errors, English command definitions, and the Discord report format.
+
+The bot has not yet been connected to a live Discord server or to HenrikDev with authorized credentials. Hosting has not been provisioned.
