@@ -1,6 +1,6 @@
 # Valorant Daily Bot
 
-Version 0.3.0. A small Discord bot built with Node.js, discord.js, and SQLite. It supports one private Discord server. Demo mode is enabled by default so that you can test the bot without using real player data.
+Version 0.4.0. A small Discord bot built with Node.js, discord.js, and SQLite. It supports one private Discord server. Demo mode is enabled by default so that you can test the bot without using real player data.
 
 ## Features and commands
 
@@ -18,6 +18,21 @@ The `period` option is optional. Discord displays three choices; their internal 
 If you set `STATS_CHANNEL_ID`, the bot automatically publishes each linked player's previous-day summary between 00:30 and 00:59 local time. Reports are disabled by default. Published report dates are stored in SQLite to avoid routine duplicates. Match dates are based on the time a match starts. Matches that start before midnight but finish after the automatic report is published may be missing from that report.
 
 By default, the bot counts competitive matches (`MATCH_MODE=competitive`). Set `MATCH_MODE=all` to include matches with a clear two-team outcome. Deathmatch and unfinished matches without an outcome are not counted as wins or losses. Draws are reported separately. Win rate = total wins / (wins + losses + draws), not the average of daily percentages.
+
+## Visual update in v0.4.0
+
+Daily, weekly and automatic reports now use branded Discord embeds, result-aware colors, a signed win/loss balance, a win-rate bar, and a compact weekly table. Registration, confirmation and error messages also use consistent embeds. The bot uses its own Discord avatar in embed headers.
+
+The original profile artwork is included at `assets/bot-avatar.png`. To change the bot avatar, select your application in the Discord Developer Portal, open the **Bot** settings, upload the PNG as the bot's icon, and save. No additional permission or API key is required. Discord's native embed renderer controls fonts and layout.
+
+### Updating an existing installation
+
+1. Stop the bot (Ctrl+C).
+2. Extract the new archive and replace the project source files. Keep your existing `.env` and your entire `data/` directory, or the database location configured in `DB_PATH`.
+3. Run `npm ci` if dependencies are not already installed, then `npm test` and `npm start`.
+4. Upload the included avatar separately using the Developer Portal.
+
+No command definitions or database schema changed in v0.4.0. There is no need to re-register commands or relink accounts.
 
 ## 1. Set up your Discord application
 
@@ -150,7 +165,7 @@ Requests are queued with a minimum 2.2-second interval and HTTP 429 responses ar
 
 If history is incomplete, pages repeat, the pagination limit is reached, or an API request fails partway through retrieval, the bot displays a warning. A day without confirmed results in an incomplete report is labeled "no confirmed data" instead of being presented as 0:0.
 
-Pagination and match parsing have been tested using mock responses only. Actual API behavior must be verified with authorized credentials because the unofficial API may change.
+Pagination and match parsing are covered by mock response tests. The visual update has been tested locally, not against a live Discord server. Actual API behavior must be verified with authorized credentials because the unofficial API may change.
 
 ### Stored data
 
@@ -188,13 +203,15 @@ Cloudflare Workers and D1 are another possibility, but they would require a diff
 
 ```text
 valorant-daily-bot/
+  assets/
+    bot-avatar.png           Original bot profile artwork
   src/
     bot.js                   Interaction handling, consent and automatic reports
     commands.js              Slash command registration
     command-definitions.js   Command and period option definitions
     config.js                Configuration and validation
     db.js                    Persistent account associations in SQLite
-    embeds.js                Daily and weekly Discord report formatting
+    embeds.js                Branded reports and status message formatting
     provider.js              Demo and experimental HenrikDev data providers
     stats.js                 Match summaries and calendar date helpers
   test/                      Unit tests and mock API response tests

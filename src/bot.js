@@ -16,8 +16,9 @@ import {
   previousDate,
   normalizeRiotId,
   periodRange,
+  STAT_PERIODS,
 } from "./stats.js";
-import { statEmbed, safeText } from "./embeds.js";
+import { statEmbed, statusEmbed, safeText } from "./embeds.js";
 
 validateConfig();
 const db = openDb(config.dbPath);
@@ -30,6 +31,23 @@ const pending = new Map();
 const lastRequest = new Map();
 const busy = new Set();
 const hidden = MessageFlags.Ephemeral;
+
+function reportOptions(periodLabel) {
+  return { periodLabel, avatarUrl: client.user?.displayAvatarURL() };
+}
+
+function notice(title, description, tone = "brand") {
+  return {
+    embeds: [
+      statusEmbed({
+        title,
+        description,
+        tone,
+        avatarUrl: client.user?.displayAvatarURL(),
+      }),
+    ],
+  };
+}
 
 function publicError(error) {
   if (error instanceof ProviderError) return error.message;
@@ -50,7 +68,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
             interaction.options.getString("tag", true),
           );
         } catch (e) {
-          await interaction.reply({ content: e.message, flags: hidden });
+          await interaction.reply({
+            ...notice("Invalid Riot ID", e.message, "warning"),
+            flags: hidden,
+          });
           return;
         }
         // Obtain consent before fetching any player data.
@@ -71,24 +92,30 @@ client.on(Events.InteractionCreate, async (interaction) => {
         await interaction.reply({
           flags: hidden,
           components: [row],
-          content:
-            "You are linking the account **" +
-            safeText(riot.name) +
-            "#" +
-            safeText(riot.tag) +
-            "**. Confirm that this is your own account and that you consent to retrieving and publishing your match summary on this Discord server. " +
-            "You can withdraw consent using /unregister. " +
-            (config.source === "demo"
-              ? "Demo mode: no data is retrieved from Riot."
-              : "Private testing: data comes from the unofficial HenrikDev API; entering a nickname does not verify your Riot identity."),
+          ...notice(
+            "Link your Riot account",
+            "**" +
+              safeText(riot.name) +
+              "#" +
+              safeText(riot.tag) +
+              "**\n\nConfirm that this is your own account and that you consent to retrieving and publishing your match summary on this Discord server. " +
+              "\n\nYou can withdraw consent using /unregister. " +
+              (config.source === "demo"
+                ? "Demo mode: no data is retrieved from Riot."
+                : "Private testing: data comes from the unofficial HenrikDev API; entering a nickname does not verify your Riot identity."),
+            "brand",
+          ),
         });
         return;
       }
       if (interaction.commandName === "unregister") {
         if (busy.has(user)) {
           await interaction.reply({
-            content:
-              "Please wait for the current operation to finish and try again.",
+            ...notice(
+              "Please wait",
+              "Wait for the current operation to finish and try again.",
+              "warning",
+            ),
             flags: hidden,
           });
           return;
@@ -98,9 +125,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
         const removed = db.remove(user);
         await interaction.reply({
           flags: hidden,
-          content: removed
-            ? "Account unlinked. The bot will no longer retrieve your stats. Previous messages remain in the channel."
-            : "You have no linked account.",
+          ...notice(
+            removed ? "Account unlinked" : "No linked account",
+            removed
+              ? "The bot will no longer retrieve your stats. Previous messages remain in the channel."
+              : "Use /register to link your Riot ID.",
+            removed ? "neutral" : "warning",
+          ),
         });
         return;
       }
@@ -108,7 +139,11 @@ client.on(Events.InteractionCreate, async (interaction) => {
         const profile = db.get(user, config.source);
         if (!profile) {
           await interaction.reply({
-            content: "Please use /register first.",
+            ...notice(
+              "No linked account",
+              "Use /register to link your Riot ID before requesting stats.",
+              "warning",
+            ),
             flags: hidden,
           });
           return;
@@ -118,7 +153,11 @@ client.on(Events.InteractionCreate, async (interaction) => {
           (lastRequest.get(user) || 0) > Date.now() - 30000
         ) {
           await interaction.reply({
-            content: "Please wait before making another request (30 seconds).",
+            ...notice(
+              "Please wait",
+              "Wait 30 seconds between statistics requests.",
+              "warning",
+            ),
             flags: hidden,
           });
           return;
@@ -135,7 +174,18 @@ client.on(Events.InteractionCreate, async (interaction) => {
           );
           const stats = await provider.range(profile, startDate, endDate);
           await interaction.editReply({
-            embeds: [statEmbed(profile, startDate, endDate, stats, config)],
+            embeds: [
+              statEmbed(
+                profile,
+                startDate,
+                endDate,
+                stats,
+                config,
+                reportOptions(
+                  STAT_PERIODS.find((p) => p.value === period)?.name,
+                ),
+              ),
+            ],
           });
         } finally {
           busy.delete(user);
@@ -152,21 +202,34 @@ client.on(Events.InteractionCreate, async (interaction) => {
       if (!request || request.expires < Date.now() || request.user !== user) {
         await interaction.reply({
           flags: hidden,
-          content: "Confirmation expired. Please use /register again.",
+          ...notice(
+            "Confirmation expired",
+            "Use /register to try again.",
+            "warning",
+          ),
         });
         return;
       }
       if (busy.has(user)) {
         await interaction.reply({
           flags: hidden,
-          content: "Please wait for the current operation to finish.",
+          ...notice(
+            "Please wait",
+            "Wait for the current operation to finish.",
+            "warning",
+          ),
         });
         return;
       }
       pending.delete(id);
       if (action === "cancel") {
         await interaction.update({
-          content: "Cancelled. No data was retrieved.",
+          content: null,
+          ...notice(
+            "Registration cancelled",
+            "No data was retrieved.",
+            "neutral",
+          ),
           components: [],
         });
         return;
@@ -174,38 +237,57 @@ client.on(Events.InteractionCreate, async (interaction) => {
       busy.add(user);
       try {
         await interaction.update({
-          content: "Checking your account…",
+          content: null,
+          ...notice(
+            "Checking your account",
+            "Retrieving your Riot profile…",
+            "neutral",
+          ),
           components: [],
         });
         const profile = await provider.account(request.riot);
         const owner = db.owner(profile.puuid);
         if (owner && owner.discord_id !== user) {
           await interaction.editReply({
-            content:
+            ...notice(
+              "Account already linked",
               "This Riot ID is already linked to another Discord account.",
+              "warning",
+            ),
           });
           return;
         }
         db.register(user, profile, config.source);
         await interaction.editReply({
-          content:
-            "Linked **" +
-            safeText(profile.name) +
-            "#" +
-            safeText(profile.tag) +
-            "**. Use /stats to view your results." +
-            (config.source === "demo" ? " (DEMO)" : ""),
+          ...notice(
+            "Account linked",
+            "**" +
+              safeText(profile.name) +
+              "#" +
+              safeText(profile.tag) +
+              "**\n\nYour profile is ready. Use /stats to view your results." +
+              (config.source === "demo" ? "\n\n**DEMO** • Sample data" : ""),
+            "success",
+          ),
         });
       } finally {
         busy.delete(user);
       }
     }
   } catch (error) {
-    const content = publicError(error);
+    const response = notice(
+      "Unable to complete request",
+      publicError(error),
+      "warning",
+    );
     try {
       if (interaction.deferred || interaction.replied)
-        await interaction.editReply({ content, components: [] });
-      else await interaction.reply({ flags: hidden, content });
+        await interaction.editReply({
+          content: null,
+          ...response,
+          components: [],
+        });
+      else await interaction.reply({ flags: hidden, ...response });
     } catch {
       console.error("Failed to respond to the interaction.");
     }
@@ -249,7 +331,16 @@ async function automaticReport() {
           continue;
         }
         await channel.send({
-          embeds: [statEmbed(p, date, date, stats, config)],
+          embeds: [
+            statEmbed(
+              p,
+              date,
+              date,
+              stats,
+              config,
+              reportOptions("Daily report"),
+            ),
+          ],
         });
         db.markSent(date, p.discord_id);
       } catch (error) {
