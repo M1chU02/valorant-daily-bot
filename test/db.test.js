@@ -44,6 +44,7 @@ test("Legacy profiles retain their consent scope and reports after schema migrat
     const db = openDb(path);
     try {
       assert.equal(db.get("123", "henrik").consent_version, 1);
+      assert.equal(db.get("123", "henrik").leaderboard_opt_in, 0);
       assert.equal(db.sent("2026-12-18", "123"), true);
       db.register(
         "123",
@@ -51,6 +52,20 @@ test("Legacy profiles retain their consent scope and reports after schema migrat
         "henrik",
       );
       assert.equal(db.get("123", "henrik").consent_version, 2);
+      assert.equal(db.get("123", "henrik").leaderboard_opt_in, 0);
+      db.register(
+        "123",
+        { puuid: "p", name: "Nick", tag: "EUW", region: "eu" },
+        "henrik",
+        { leaderboard: true },
+      );
+      assert.equal(db.get("123", "henrik").leaderboard_opt_in, 1);
+      db.register(
+        "123",
+        { puuid: "p", name: "Nick", tag: "EUW", region: "eu" },
+        "henrik",
+      );
+      assert.equal(db.get("123", "henrik").leaderboard_opt_in, 0);
       assert.equal(db.sent("2026-12-18", "123"), true);
     } finally {
       db.close();

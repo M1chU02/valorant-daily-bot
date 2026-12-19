@@ -15,7 +15,8 @@ export function openDb(path) {
       region TEXT NOT NULL,
       source TEXT NOT NULL,
       consent_at TEXT NOT NULL,
-      consent_version INTEGER NOT NULL DEFAULT 1
+      consent_version INTEGER NOT NULL DEFAULT 1,
+      leaderboard_opt_in INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS reports (
       date TEXT NOT NULL,
@@ -33,6 +34,16 @@ export function openDb(path) {
       "ALTER TABLE profiles ADD COLUMN consent_version INTEGER NOT NULL DEFAULT 1",
     );
   }
+  if (
+    !db
+      .prepare("PRAGMA table_info(profiles)")
+      .all()
+      .some((column) => column.name === "leaderboard_opt_in")
+  ) {
+    db.exec(
+      "ALTER TABLE profiles ADD COLUMN leaderboard_opt_in INTEGER NOT NULL DEFAULT 0",
+    );
+  }
   return {
     get: (id, source) =>
       db
@@ -44,7 +55,7 @@ export function openDb(path) {
         .all(source),
     owner: (puuid) =>
       db.prepare("SELECT discord_id FROM profiles WHERE puuid=?").get(puuid),
-    register(id, profile, source) {
+    register(id, profile, source, { leaderboard = false } = {}) {
       db.exec("BEGIN");
       try {
         const old = db
@@ -54,10 +65,10 @@ export function openDb(path) {
           db.prepare("DELETE FROM reports WHERE discord_id=?").run(id);
         }
         db.prepare(
-          `INSERT INTO profiles(discord_id,puuid,name,tag,region,source,consent_at,consent_version)
-          VALUES (?,?,?,?,?,?,?,2) ON CONFLICT(discord_id) DO UPDATE SET
+          `INSERT INTO profiles(discord_id,puuid,name,tag,region,source,consent_at,consent_version,leaderboard_opt_in)
+          VALUES (?,?,?,?,?,?,?,2,?) ON CONFLICT(discord_id) DO UPDATE SET
           puuid=excluded.puuid, name=excluded.name, tag=excluded.tag, region=excluded.region,
-          source=excluded.source, consent_at=excluded.consent_at, consent_version=excluded.consent_version`,
+          source=excluded.source, consent_at=excluded.consent_at, consent_version=excluded.consent_version, leaderboard_opt_in=excluded.leaderboard_opt_in`,
         ).run(
           id,
           profile.puuid,
@@ -66,6 +77,7 @@ export function openDb(path) {
           profile.region,
           source,
           new Date().toISOString(),
+          leaderboard ? 1 : 0,
         );
         db.exec("COMMIT");
       } catch (error) {

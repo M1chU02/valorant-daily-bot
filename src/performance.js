@@ -17,8 +17,8 @@ export function matchRows(matches, puuid, startDate, endDate, timezone, mode) {
     if (!id || seen.has(id) || !Number.isFinite(time)) continue;
     const date = localDate(time, timezone);
     if (
-      date < startDate ||
-      date > endDate ||
+      (startDate && date < startDate) ||
+      (endDate && date > endDate) ||
       (mode === "competitive" && queue !== "competitive")
     )
       continue;
@@ -111,19 +111,19 @@ export function parseRank(data) {
     tierId: count(current.tier.id),
     rr: unranked ? null : count(current.rr),
     icon: null,
+    peak: label(data?.peak?.tier?.name),
+    lastChange: unranked ? null : int(current.last_change),
   };
 }
 
-export function rrSummary(rows, historyData, complete) {
-  const ranked = rows.filter((row) => row.queue === "competitive");
-  if (!ranked.length) return { value: null, matched: 0, expected: 0 };
-  // Join by match ID rather than calendar date; RR updates may arrive after midnight.
+export function ratingUpdates(historyData) {
   const history = Array.isArray(historyData?.history)
     ? historyData.history
     : Array.isArray(historyData)
       ? historyData
       : [];
-  const byId = new Map();
+  const normalized = [];
+  const ids = new Set();
   for (const item of history) {
     const change = int(
       item?.last_change ??
@@ -132,12 +132,28 @@ export function rrSummary(rows, historyData, complete) {
         item?.mmr_change,
     );
     if (
-      typeof item?.match_id === "string" &&
-      change !== null &&
-      !byId.has(item.match_id)
+      typeof item?.match_id !== "string" ||
+      change === null ||
+      ids.has(item.match_id)
     )
-      byId.set(item.match_id, change);
+      continue;
+    ids.add(item.match_id);
+    normalized.push({
+      match_id: item.match_id,
+      last_change: change,
+      date: typeof item.date === "string" ? item.date : null,
+    });
   }
+  return normalized;
+}
+
+export function rrSummary(rows, historyData, complete) {
+  const ranked = rows.filter((row) => row.queue === "competitive");
+  if (!ranked.length) return { value: null, matched: 0, expected: 0 };
+  // Join by match ID rather than calendar date; RR updates may arrive after midnight.
+  const byId = new Map(
+    ratingUpdates(historyData).map((item) => [item.match_id, item.last_change]),
+  );
   const known = ranked.filter((row) => byId.has(row.id));
   const recent = rows.map((row) => ({
     ...row,

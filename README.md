@@ -1,6 +1,6 @@
 # Valorant Daily Bot
 
-Version 0.5.0. A small Discord bot built with Node.js, discord.js, and SQLite. It supports one private Discord server. Demo mode is enabled by default so that you can test the bot without using real player data.
+Version 0.6.0. A small Discord bot built with Node.js, discord.js, and SQLite. It supports one private Discord server. Demo mode is enabled by default so that you can test the bot without using real player data.
 
 ## Features and commands
 
@@ -11,13 +11,49 @@ Version 0.5.0. A small Discord bot built with Node.js, discord.js, and SQLite. I
 | `/stats period:Today`               | Same as `/stats` without an option.                                                                  |
 | `/stats period:Yesterday`           | Show results from the previous calendar day.                                                         |
 | `/stats period:Last 7 days`         | Show the combined results for today and the previous six calendar days, including a daily breakdown. |
+| `/rank`                             | Current competitive rank and RR, peak tier, last change, today's RR and recent rating changes.       |
+| `/matches limit:5/10/20`            | Latest completed matches, with map, agent, score, K/D/A and available RR. Default: 5.                |
+| `/performance period:Last 7 days`   | K/D/A totals, K/D, ACS, ADR, hit distribution and rounds played.                                     |
+| `/agents period:Last 7 days`        | Agent-specific match counts, records, win rates, K/D and ACS.                                        |
+| `/maps period:Last 7 days`          | Map-specific results and performance, including best and lowest win-rate maps.                       |
+| `/leaderboard type:Current rank`    | Server ranking of explicitly opted-in players, by rank, weekly wins, weekly RR or weekly K/D.        |
+| `/profile period:Last 7 days`       | Account level, region, platform, rank, results, performance and most played agent/best map.          |
 | `/unregister`                       | Unlink your Riot ID and withdraw consent.                                                            |
 
-The `period` option is optional. Discord displays three choices; their internal values are `today`, `yesterday`, and `7d`. Both ends of the date range are inclusive. Dates use the `TZ_NAME` time zone (default: `Europe/Warsaw`). For example, on December 18, the last seven days cover December 12–18.
+The `period` option is optional. It defaults to today for `/stats` and the last seven days for `/performance`, `/agents`, `/maps` and `/profile`. Discord displays three choices; their internal values are `today`, `yesterday`, and `7d`. Both ends of the date range are inclusive. Dates use the `TZ_NAME` time zone (default: `Europe/Warsaw`). For example, on December 18, the last seven days cover December 12–18.
 
 If you set `STATS_CHANNEL_ID`, the bot automatically publishes each linked player's previous-day summary between 00:30 and 00:59 local time. Reports are disabled by default. Published report dates are stored in SQLite to avoid routine duplicates. Match dates are based on the time a match starts. Matches that start before midnight but finish after the automatic report is published may be missing from that report.
 
 By default, the bot counts competitive matches (`MATCH_MODE=competitive`). Set `MATCH_MODE=all` to include matches with a clear two-team outcome. Deathmatch and unfinished matches without an outcome are not counted as wins or losses. Draws are reported separately. Win rate = total wins / (wins + losses + draws), not the average of daily percentages.
+
+## Analytics update in v0.6.0
+
+All seven analytics commands are implemented alongside the expanded `/stats` and automatic daily reports. Responses use native Discord embeds, with result-aware colors, optional rank icons and public agent/map artwork. `/matches` shows up to 20 results across up to four embeds and is not restricted to the last seven calendar days.
+
+- `/rank` shows current RR, the peak tier reported by the provider, the latest rating change and up to five recent rating changes. Only ordinary competitive tiers use a 100-RR progress bar; Immortal and Radiant have different thresholds.
+- Performance is calculated from confirmed matches in the selected mode and period. K/D, ACS, ADR and hit percentages use aggregate totals and their corresponding denominators. Missing data is shown as unavailable, not estimated. Agent and map groups are sorted by match count (up to 20 displayed). Best and lowest win-rate maps require at least two matches.
+- Individual analytics reuse a bounded 90-second in-memory cache of the linked player's normalized match pages, account and rating data. Public artwork has a separate cache. Only the consenting player's data is retained in the match cache. Unlinking or changing the linked account clears its cached data.
+- The leaderboard is always competitive, even when the individual match mode is set to all. It ranks by current tier and RR, wins over the last seven calendar days, exact RR change over those days, or aggregate K/D. Ties share a position. Only players who explicitly choose **Link + join leaderboard** in the registration confirmation are included. Users can opt out by registering again and choosing **Link account**, or unlink using `/unregister`. Existing profiles migrate with leaderboard participation disabled. Current server membership and consent are checked before retrieving and publishing results. Incomplete or unavailable metrics are excluded from rankings. To limit API work, a request processes at most 20 opted-in accounts and stops starting new accounts after two minutes; when that limits coverage, the embed labels the ranking as partial.
+- The bot continues to limit HenrikDev requests and to mark incomplete match history. Data can be delayed by API availability or the cache. Features depending on optional account level, rating history or artwork degrade gracefully if those resources are unavailable.
+
+### Upgrade from v0.5.0
+
+1. Stop the running bot and back up the SQLite database configured in `DB_PATH`.
+2. Replace the source files with this release. Keep your existing `.env` and persistent database directory. No new environment variables, API keys, or npm dependencies are required.
+3. Run the following in a terminal in the project directory (with your existing Discord credentials configured):
+
+   ```bash
+   npm ci
+   npm test
+   npm run commands
+   ```
+
+   The last command is required once for this upgrade: it registers the full set of ten slash commands on the configured Discord server.
+
+4. Start the updated bot with `npm start`, or deploy the updated files through your existing GitHub-connected host and restart the service. Ensure only one instance of the bot runs and the persistent SQLite directory survives deployments.
+5. The migration preserves linked accounts, prior consent scopes and sent-report records. Users who already consented to detailed statistics in v0.5.0 can use the new individual commands immediately. Older basic-only registrations can still use basic `/stats`; register again to enable detailed reporting. To join the leaderboard, each participant must choose the optional leaderboard consent.
+
+Never overwrite a populated `.env` with `.env.example`. Never commit secrets, local databases, or `node_modules`.
 
 ## Performance update in v0.5.0
 
@@ -41,8 +77,6 @@ npm ci
 npm test
 npm start
 ```
-
-The proposed `/rank`, `/matches`, `/performance`, `/agents`, `/maps`, `/leaderboard` and `/profile` commands are not implemented in this version.
 
 ## Visual update in v0.4.0
 
@@ -194,7 +228,7 @@ Pagination and match parsing are covered by mock response tests. The visual upda
 
 ### Stored data
 
-The SQLite database stores only the linked Discord ID, PUUID, player name, tag, region, data source, consent timestamp, consent version, and report delivery records. It does not store full match history or the details of other players.
+The SQLite database stores only the linked Discord ID, PUUID, player name, tag, region, data source, consent timestamp, consent version, leaderboard opt-in, and report delivery records. It does not store full match history or the details of other players.
 
 Unlinking deletes the account association but does not delete messages already posted on Discord. Keep the database in a directory accessible only to the bot owner or service user. The bot checks current server membership before publishing an automatic report. Official Riot access requires replacing the experimental adapter and the self-declared ownership confirmation with authenticated RSO linking.
 
@@ -231,7 +265,10 @@ valorant-daily-bot/
   assets/
     bot-avatar.png           Original bot profile artwork
   src/
+    analysis.js              Grouped metrics and opt-in server ranking
+    artwork.js               Optional public agent and map artwork
     bot.js                   Interaction handling, consent and automatic reports
+    cache.js                 Bounded player-data cache
     commands.js              Slash command registration
     command-definitions.js   Command and period option definitions
     config.js                Configuration and validation
@@ -239,6 +276,8 @@ valorant-daily-bot/
     embeds.js                Branded reports and status message formatting
     performance.js           Match-level metrics, rank and RR normalization
     provider.js              Demo and experimental HenrikDev data providers
+    report-embeds.js         Analytics command message formatting
+    report-service.js        Analytics report orchestration
     stats.js                 Match summaries and calendar date helpers
   test/                      Unit tests and mock API response tests
   deploy/                    Example systemd service
@@ -267,6 +306,4 @@ If you use systemd, restart the service after updating instead of starting anoth
 
 ## 7. Release status
 
-All 19 local tests pass. Tests cover match outcomes, calendar dates and daylight saving time, daily and weekly summaries, deduplication, account linking and withdrawal of consent, pagination, API errors, English command definitions, and the Discord report format.
-
-The bot has not yet been connected to a live Discord server or to HenrikDev with authorized credentials. Hosting has not been provisioned.
+All 42 local tests pass, including the original match, date, reporting and consent tests, and new command definitions, analytics embeds, rating and account endpoints, cache behavior, coverage warnings, leaderboard ordering and opt-in checks. This release has been verified using deterministic demo data and mocked API responses. The new features have not been tested with live Discord or HenrikDev credentials and have not been deployed by this release process.

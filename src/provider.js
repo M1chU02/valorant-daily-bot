@@ -3,9 +3,12 @@ import {
   performanceSummary,
   parseRank,
   rrSummary,
+  ratingUpdates,
   createRankIcons,
   demoRows,
 } from "./performance.js";
+import { createCache } from "./cache.js";
+import { createArtwork } from "./artwork.js";
 import { createHash } from "node:crypto";
 import {
   localDate,
@@ -14,6 +17,7 @@ import {
   datesInRange,
   aggregateDays,
   finalizeStats,
+  periodRange,
 } from "./stats.js";
 
 export class ProviderError extends Error {
@@ -26,12 +30,20 @@ export class ProviderError extends Error {
 export function createProvider(
   { source, apiKey, platform, timezone, mode },
   fetcher = fetch,
-  { minIntervalMs = 2200 } = {},
+  { minIntervalMs = 2200, cacheTtlMs = 90000 } = {},
 ) {
   let queue = Promise.resolve();
   let nextRequestAt = 0;
   let cooldownUntil = 0;
   const rankIcon = createRankIcons(fetcher);
+  const artwork = createArtwork(fetcher);
+  const cache = createCache({ ttlMs: cacheTtlMs });
+  const key = (profile) =>
+    [profile.region, platform, profile.puuid]
+      .map(encodeURIComponent)
+      .join("/") + "|";
+  const suffix = (profile) => key(profile).slice(0, -1);
+  const demoMode = source === "demo";
 
   async function request(path) {
     const job = queue.then(async () => {
@@ -115,145 +127,311 @@ export function createProvider(
     };
   }
 
-  async function range(profile, startDate, endDate, { detailed = false } = {}) {
-    const dates = datesInRange(startDate, endDate);
-    if (source === "demo") {
-      // Consistent demo data: results for a date never change when the period changes.
-      const examples = [
-        [3, 1],
-        [1, 2],
-        [0, 0],
-        [2, 2],
-        [3, 2],
-        [4, 2],
-        [2, 1],
-      ];
-      const days = dates.map((date) => {
-        const [wins, losses] =
-          examples[new Date(date + "T12:00:00Z").getUTCDay()];
-        return {
-          date,
-          ...finalizeStats({ wins, losses, draws: 0, skipped: 0 }),
-        };
-      });
-      const stats = { ...aggregateDays(days), complete: true, demo: true };
-      if (!detailed) return stats;
-      const rows = demoRows(days);
-      const rr = {
-        value: rows.length ? rows.reduce((n, r) => n + r.rr, 0) : null,
-        matched: rows.length,
-        expected: rows.length,
-      };
-      return {
-        ...stats,
-        performance: performanceSummary(rows),
-        rank: { name: "Diamond 2", rr: 68, tierId: 19, icon: null },
-        rr,
-        recent: rows.slice(0, 3),
-      };
-    }
+  // Keep only the linked player's match data in memory, not opponents' identities/statistics.
+  function projectMatch(match, puuid) {
+    const m = match?.metadata;
+    const player = Array.isArray(match?.players)
+      ? match.players.find((p) => p?.puuid === puuid)
+      : null;
+    const stats = player?.stats;
+    return {
+      metadata: {
+        match_id: m?.match_id,
+        started_at: m?.started_at,
+        is_completed: m?.is_completed,
+        queue: { id: m?.queue?.id },
+        map: { name: m?.map?.name },
+      },
+      players: player
+        ? [
+            {
+              puuid,
+              team_id: player.team_id,
+              team: player.team,
+              agent: { name: player.agent?.name },
+              stats: {
+                kills: stats?.kills,
+                deaths: stats?.deaths,
+                assists: stats?.assists,
+                score: stats?.score,
+                damage: { made: stats?.damage?.made },
+                shots: {
+                  head: stats?.shots?.head,
+                  body: stats?.shots?.body,
+                  leg: stats?.shots?.leg,
+                },
+              },
+            },
+          ]
+        : [],
+      teams: Array.isArray(match?.teams)
+        ? match.teams.map((t) => ({
+            team_id: t?.team_id,
+            won: t?.won,
+            rounds: { won: t?.rounds?.won },
+          }))
+        : [],
+    };
+  }
 
-    const size = 10;
+  async function page(profile, matchMode, offset) {
+    const params = new URLSearchParams({ size: "10", start: String(offset) });
+    if (matchMode === "competitive") params.set("mode", "competitive");
+    const path =
+      "/valorant/v4/by-puuid/matches/" + suffix(profile) + "?" + params;
+    return cache.get(
+      key(profile) + "matches:" + matchMode + ":" + offset,
+      async () => {
+        const matches = await request(path);
+        if (!Array.isArray(matches))
+          throw new ProviderError("Unexpected match history format.");
+        return matches.map((m) => projectMatch(m, profile.puuid));
+      },
+    );
+  }
+
+  async function fetchHistory(profile, matchMode, { startDate, limit } = {}) {
     const all = [];
     const seen = new Set();
     let complete = false;
-    const base =
-      "/valorant/v4/by-puuid/matches/" +
-      [profile.region, platform, profile.puuid]
-        .map(encodeURIComponent)
-        .join("/");
-    // Limit pagination to prevent infinite loops and excessive API usage.
-    // Fetch additional pages for weekly summaries and yesterday’s results.
-    // Up to 12 pages (120 matches), starting with the most recent match.
-    for (let page = 0; page < 12; page++) {
-      const params = new URLSearchParams({
-        size: String(size),
-        start: String(page * size),
-      });
-      if (mode === "competitive") params.set("mode", "competitive");
+    // The existing retrieval cap also bounds the most-recent-match query.
+    for (let i = 0; i < 12; i++) {
       let matches;
       try {
-        matches = await request(base + "?" + params);
+        matches = await page(profile, matchMode, i * 10);
       } catch (error) {
-        if (all.length) break; // Partial data is always flagged.
+        if (all.length) break;
         throw error;
       }
-      if (!Array.isArray(matches))
-        throw new ProviderError("Unexpected match history format.");
       if (!matches.length) {
         complete = true;
         break;
       }
-      let newCount = 0;
-      let older = false;
-      let invalid = false;
+      let added = 0,
+        older = false,
+        invalid = false;
       for (const match of matches) {
         const id = match.metadata?.match_id;
         const startedAt = matchStartedAt(match);
-        if (!id || !Number.isFinite(startedAt)) {
+        if (typeof id !== "string" || !Number.isFinite(startedAt)) {
           invalid = true;
           continue;
         }
-        if (localDate(startedAt, timezone) < startDate) older = true;
+        if (startDate && localDate(startedAt, timezone) < startDate)
+          older = true;
         if (seen.has(id)) continue;
         seen.add(id);
         all.push(match);
-        newCount++;
+        added++;
       }
-      if (invalid) break;
-      if (!newCount) break;
-      if (older || matches.length < size) {
+      if (invalid || !added) break;
+      if (
+        limit &&
+        matchRows(all, profile.puuid, null, null, timezone, matchMode).length >=
+          limit
+      ) {
+        complete = true;
+        break;
+      }
+      if (older || matches.length < 10) {
         complete = true;
         break;
       }
     }
+    return { all, complete };
+  }
+
+  function demoDays(dates) {
+    const examples = [
+      [3, 1],
+      [1, 2],
+      [0, 0],
+      [2, 2],
+      [3, 2],
+      [4, 2],
+      [2, 1],
+    ];
+    return dates.map((date) => {
+      const [wins, losses] =
+        examples[new Date(date + "T12:00:00Z").getUTCDay()];
+      return { date, ...finalizeStats({ wins, losses, draws: 0, skipped: 0 }) };
+    });
+  }
+
+  async function rank(profile) {
+    if (demoMode)
+      return {
+        name: "Diamond 2",
+        rr: 68,
+        tierId: 19,
+        icon: null,
+        peak: "Diamond 3",
+        lastChange: 21,
+      };
+    return cache.get(key(profile) + "rank", async () => {
+      const value = parseRank(
+        await request("/valorant/v3/by-puuid/mmr/" + suffix(profile)),
+      );
+      if (value) value.icon = await rankIcon(value.tierId, value.name);
+      return value;
+    });
+  }
+
+  async function ratingHistory(profile) {
+    if (demoMode) {
+      const { startDate, endDate } = periodRange("7d", Date.now(), timezone);
+      return demoRows(demoDays(datesInRange(startDate, endDate))).map((r) => ({
+        match_id: r.id,
+        last_change: r.rr,
+        date: new Date(r.time).toISOString(),
+      }));
+    }
+    return cache.get(key(profile) + "rr", async () => {
+      const updates = ratingUpdates(
+        await request("/valorant/v2/by-puuid/mmr-history/" + suffix(profile)),
+      );
+      // Most recent first. Use API order if timestamps are not present.
+      if (updates.every((u) => Number.isFinite(Date.parse(u.date))))
+        updates.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+      return updates;
+    });
+  }
+
+  async function profileDetails(profile) {
+    if (demoMode) return { level: 123 };
+    return cache.get(key(profile) + "account", async () => {
+      const data = await request(
+        "/valorant/v2/by-puuid/account/" + encodeURIComponent(profile.puuid),
+      );
+      if (data?.puuid !== profile.puuid)
+        throw new ProviderError("Unexpected account response.");
+      return {
+        level:
+          Number.isSafeInteger(data.account_level) && data.account_level >= 0
+            ? data.account_level
+            : null,
+      };
+    });
+  }
+
+  async function optional(loader) {
+    try {
+      return await loader();
+    } catch {
+      return null;
+    }
+  }
+
+  async function range(
+    profile,
+    startDate,
+    endDate,
+    {
+      detailed = false,
+      includeRank = true,
+      includeRR = true,
+      competitiveOnly = false,
+    } = {},
+  ) {
+    const dates = datesInRange(startDate, endDate);
+    const matchMode = competitiveOnly ? "competitive" : mode;
+    let baseStats, rows;
+    if (demoMode) {
+      const days = demoDays(dates);
+      baseStats = { ...aggregateDays(days), complete: true, demo: true };
+      if (!detailed) return baseStats;
+      rows = demoRows(days);
+      const rr = includeRR
+        ? {
+            value: rows.length ? rows.reduce((n, r) => n + r.rr, 0) : null,
+            matched: rows.length,
+            expected: rows.length,
+          }
+        : null;
+      return {
+        ...baseStats,
+        performance: performanceSummary(rows),
+        rank: includeRank ? await rank(profile) : null,
+        rr,
+        rows,
+        recent: rows.slice(0, 3),
+      };
+    }
+    const { all, complete } = await fetchHistory(profile, matchMode, {
+      startDate,
+    });
     const stats = summarizeRange(
       all,
       profile.puuid,
       startDate,
       endDate,
       timezone,
-      mode,
+      matchMode,
     );
-    const baseStats = { ...stats, complete, demo: false };
+    baseStats = { ...stats, complete, demo: false };
     if (!detailed) return baseStats;
-    const rows = matchRows(
+    rows = matchRows(
       all,
       profile.puuid,
       startDate,
       endDate,
       timezone,
-      mode,
+      matchMode,
     );
-    const suffix = [profile.region, platform, profile.puuid]
-      .map(encodeURIComponent)
-      .join("/");
-    // Optional RR/rank requests must not prevent a match report from being returned.
-    let rank = null;
-    let history = null;
-    try {
-      rank = parseRank(await request("/valorant/v3/by-puuid/mmr/" + suffix));
-    } catch {}
-    if (rows.some((row) => row.queue === "competitive")) {
-      try {
-        history = await request("/valorant/v2/by-puuid/mmr-history/" + suffix);
-      } catch {}
-    }
-    if (rank) rank.icon = await rankIcon(rank.tierId, rank.name);
+    const currentRank = includeRank
+      ? await optional(() => rank(profile))
+      : null;
+    const history =
+      includeRR && rows.some((r) => r.queue === "competitive")
+        ? await optional(() => ratingHistory(profile))
+        : null;
     const { recent, ...rr } = rrSummary(
       rows,
       history,
       complete && !stats.skipped,
     );
+    const joined = recent || rows;
     return {
       ...baseStats,
       performance: performanceSummary(rows),
-      rank,
-      rr,
-      recent: (recent || rows).slice(0, 3),
+      rank: currentRank,
+      rr: includeRR ? rr : null,
+      rows: joined,
+      recent: joined.slice(0, 3),
     };
   }
 
+  async function recent(profile, limit = 5) {
+    if (![5, 10, 20].includes(limit))
+      throw new ProviderError("Choose 5, 10 or 20 matches.");
+    let rows, complete;
+    if (demoMode) {
+      const { startDate, endDate } = periodRange("7d", Date.now(), timezone);
+      rows = demoRows(demoDays(datesInRange(startDate, endDate)));
+      complete = true;
+    } else {
+      const data = await fetchHistory(profile, mode, { limit });
+      rows = matchRows(data.all, profile.puuid, null, null, timezone, mode);
+      complete = data.complete;
+      if (rows.some((r) => r.queue === "competitive")) {
+        const history = await optional(() => ratingHistory(profile));
+        rows = rrSummary(rows, history, complete).recent || rows;
+      }
+    }
+    return { rows: rows.slice(0, limit), complete, demo: demoMode, limit };
+  }
+
   const daily = (profile, date, options) => range(profile, date, date, options);
-  return { account, daily, range };
+  const forget = (profile) => cache.clear(key(profile));
+  return {
+    account,
+    daily,
+    range,
+    recent,
+    rank,
+    ratingHistory,
+    profileDetails,
+    artwork,
+    forget,
+  };
 }

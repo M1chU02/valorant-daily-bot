@@ -1,5 +1,19 @@
 import { SlashCommandBuilder } from "discord.js";
 import { STAT_PERIODS } from "./stats.js";
+import { LEADERBOARD_TYPES } from "./analysis.js";
+
+function periodCommand(name, description, defaultPeriod) {
+  return new SlashCommandBuilder()
+    .setName(name)
+    .setDescription(description)
+    .addStringOption((o) =>
+      o
+        .setName("period")
+        .setDescription("Defaults to " + defaultPeriod)
+        .setRequired(false)
+        .addChoices(...STAT_PERIODS),
+    );
+}
 
 export const commands = [
   new SlashCommandBuilder()
@@ -19,17 +33,51 @@ export const commands = [
         .setRequired(true)
         .setMaxLength(13),
     ),
-  new SlashCommandBuilder()
-    .setName("stats")
-    .setDescription("Show your match results for a selected period")
-    .addStringOption((o) =>
-      o
-        .setName("period")
-        .setDescription("Defaults to today")
-        .setRequired(false)
-        .addChoices(...STAT_PERIODS),
-    ),
+  periodCommand(
+    "stats",
+    "Show your match results for a selected period",
+    "today",
+  ),
   new SlashCommandBuilder()
     .setName("unregister")
     .setDescription("Unlink your account and withdraw consent"),
+  new SlashCommandBuilder()
+    .setName("rank")
+    .setDescription("Show your competitive rank, RR and recent rating changes"),
+  new SlashCommandBuilder()
+    .setName("matches")
+    .setDescription("Show your latest completed team matches")
+    .addIntegerOption((o) =>
+      o
+        .setName("limit")
+        .setDescription("Number of matches (default 5)")
+        .setRequired(false)
+        .addChoices(
+          { name: "5", value: 5 },
+          { name: "10", value: 10 },
+          { name: "20", value: 20 },
+        ),
+    ),
+  periodCommand(
+    "performance",
+    "Show detailed individual performance statistics",
+    "last 7 days",
+  ),
+  periodCommand("agents", "Show performance grouped by agent", "last 7 days"),
+  periodCommand("maps", "Show performance grouped by map", "last 7 days"),
+  new SlashCommandBuilder()
+    .setName("leaderboard")
+    .setDescription("Compare consenting players on this Discord server")
+    .addStringOption((o) =>
+      o
+        .setName("type")
+        .setDescription("Ranking metric (default current rank)")
+        .setRequired(false)
+        .addChoices(...LEADERBOARD_TYPES),
+    ),
+  periodCommand(
+    "profile",
+    "Show your account and match performance overview",
+    "last 7 days",
+  ),
 ].map((c) => c.toJSON());

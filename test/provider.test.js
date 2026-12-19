@@ -178,3 +178,104 @@ test("Demo: weekly totals agree with individual daily results", async () => {
     assert.deepEqual(daily.days[0], day);
   }
 });
+
+test("Analytics share cached history across periods and match views, and unlink clears the cache", async () => {
+  const calls = [];
+  const provider = createProvider(
+    settings,
+    async (url) => {
+      calls.push(url);
+      if (url.includes("mmr-history")) return response([]);
+      return response([
+        row("1", "2026-12-18T12:00:00Z"),
+        row("2", "2026-12-17T12:00:00Z"),
+      ]);
+    },
+    { minIntervalMs: 0 },
+  );
+  const options = { detailed: true, includeRank: false, includeRR: false };
+  await provider.range(profile, "2026-12-12", "2026-12-18", options);
+  await provider.range(profile, "2026-12-18", "2026-12-18", options);
+  assert.equal(calls.length, 1);
+  const recent = await provider.recent(profile, 5);
+  assert.equal(recent.rows.length, 2);
+  assert.equal(calls.length, 2);
+  assert.match(calls[1], /mmr-history/);
+  provider.forget(profile);
+  await provider.range(profile, "2026-12-18", "2026-12-18", options);
+  assert.equal(calls.length, 3);
+});
+
+test("Latest-match history is not restricted to the last seven days", async () => {
+  const games = Array.from({ length: 20 }, (_, i) =>
+    row(
+      String(i),
+      new Date(Date.parse("2026-10-10T12:00:00Z") - i * 86400000).toISOString(),
+    ),
+  );
+  const calls = [];
+  const provider = createProvider(
+    settings,
+    async (url) => {
+      calls.push(url);
+      if (url.includes("mmr-history"))
+        return response(
+          games.map((g) => ({
+            match_id: g.metadata.match_id,
+            last_change: 21,
+          })),
+        );
+      return response(
+        url.includes("start=0") ? games.slice(0, 10) : games.slice(10),
+      );
+    },
+    { minIntervalMs: 0 },
+  );
+  const result = await provider.recent(profile, 20);
+  assert.equal(result.rows.length, 20);
+  assert.equal(result.rows[19].date, "2026-09-21");
+  assert.equal(result.rows[19].rr, 21);
+  assert.equal(result.complete, true);
+  assert.equal(calls.length, 3);
+});
+
+test("Account level, current rank, peak rank and recent history use the expected PUUID endpoints", async () => {
+  const provider = createProvider(
+    settings,
+    async (url, options) => {
+      if (url.startsWith("https://valorant-api.com/")) {
+        assert.equal(options.headers.Authorization, undefined);
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }
+      assert.equal(options.headers.Authorization, "test");
+      if (url.endsWith("/valorant/v2/by-puuid/account/p"))
+        return response({ puuid: "p", account_level: 123 });
+      if (url.endsWith("/valorant/v3/by-puuid/mmr/eu/pc/p"))
+        return response({
+          current: {
+            tier: { id: 19, name: "Diamond 2" },
+            rr: 68,
+            last_change: 21,
+          },
+          peak: { tier: { id: 20, name: "Diamond 3" } },
+        });
+      if (url.endsWith("/valorant/v2/by-puuid/mmr-history/eu/pc/p"))
+        return response({
+          history: [
+            { match_id: "1", last_change: -20, date: "2026-12-17T12:00:00Z" },
+            { match_id: "2", last_change: 21, date: "2026-12-18T12:00:00Z" },
+          ],
+        });
+      throw Error("Unexpected endpoint " + url);
+    },
+    { minIntervalMs: 0 },
+  );
+  assert.deepEqual(await provider.profileDetails(profile), { level: 123 });
+  const rank = await provider.rank(profile);
+  assert.equal(rank.peak, "Diamond 3");
+  assert.equal(rank.lastChange, 21);
+  assert.deepEqual(
+    (await provider.ratingHistory(profile)).map((r) => r.last_change),
+    [21, -20],
+  );
+});
