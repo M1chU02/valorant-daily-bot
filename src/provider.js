@@ -1,3 +1,11 @@
+import {
+  matchRows,
+  performanceSummary,
+  parseRank,
+  rrSummary,
+  createRankIcons,
+  demoRows,
+} from "./performance.js";
 import { createHash } from "node:crypto";
 import {
   localDate,
@@ -23,6 +31,7 @@ export function createProvider(
   let queue = Promise.resolve();
   let nextRequestAt = 0;
   let cooldownUntil = 0;
+  const rankIcon = createRankIcons(fetcher);
 
   async function request(path) {
     const job = queue.then(async () => {
@@ -106,7 +115,7 @@ export function createProvider(
     };
   }
 
-  async function range(profile, startDate, endDate) {
+  async function range(profile, startDate, endDate, { detailed = false } = {}) {
     const dates = datesInRange(startDate, endDate);
     if (source === "demo") {
       // Consistent demo data: results for a date never change when the period changes.
@@ -127,7 +136,21 @@ export function createProvider(
           ...finalizeStats({ wins, losses, draws: 0, skipped: 0 }),
         };
       });
-      return { ...aggregateDays(days), complete: true, demo: true };
+      const stats = { ...aggregateDays(days), complete: true, demo: true };
+      if (!detailed) return stats;
+      const rows = demoRows(days);
+      const rr = {
+        value: rows.length ? rows.reduce((n, r) => n + r.rr, 0) : null,
+        matched: rows.length,
+        expected: rows.length,
+      };
+      return {
+        ...stats,
+        performance: performanceSummary(rows),
+        rank: { name: "Diamond 2", rr: 68, tierId: 19, icon: null },
+        rr,
+        recent: rows.slice(0, 3),
+      };
     }
 
     const size = 10;
@@ -192,9 +215,45 @@ export function createProvider(
       timezone,
       mode,
     );
-    return { ...stats, complete, demo: false };
+    const baseStats = { ...stats, complete, demo: false };
+    if (!detailed) return baseStats;
+    const rows = matchRows(
+      all,
+      profile.puuid,
+      startDate,
+      endDate,
+      timezone,
+      mode,
+    );
+    const suffix = [profile.region, platform, profile.puuid]
+      .map(encodeURIComponent)
+      .join("/");
+    // Optional RR/rank requests must not prevent a match report from being returned.
+    let rank = null;
+    let history = null;
+    try {
+      rank = parseRank(await request("/valorant/v3/by-puuid/mmr/" + suffix));
+    } catch {}
+    if (rows.some((row) => row.queue === "competitive")) {
+      try {
+        history = await request("/valorant/v2/by-puuid/mmr-history/" + suffix);
+      } catch {}
+    }
+    if (rank) rank.icon = await rankIcon(rank.tierId, rank.name);
+    const { recent, ...rr } = rrSummary(
+      rows,
+      history,
+      complete && !stats.skipped,
+    );
+    return {
+      ...baseStats,
+      performance: performanceSummary(rows),
+      rank,
+      rr,
+      recent: (recent || rows).slice(0, 3),
+    };
   }
 
-  const daily = (profile, date) => range(profile, date, date);
+  const daily = (profile, date, options) => range(profile, date, date, options);
   return { account, daily, range };
 }

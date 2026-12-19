@@ -98,7 +98,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
               safeText(riot.name) +
               "#" +
               safeText(riot.tag) +
-              "**\n\nConfirm that this is your own account and that you consent to retrieving and publishing your match summary on this Discord server. " +
+              "**\n\nConfirm that this is your own account and that you consent to retrieving and publishing your match results, performance statistics and current rank/RR on this Discord server. " +
               "\n\nYou can withdraw consent using /unregister. " +
               (config.source === "demo"
                 ? "Demo mode: no data is retrieved from Riot."
@@ -172,19 +172,17 @@ client.on(Events.InteractionCreate, async (interaction) => {
             Date.now(),
             config.timezone,
           );
-          const stats = await provider.range(profile, startDate, endDate);
+          const stats = await provider.range(profile, startDate, endDate, {
+            detailed: profile.consent_version >= 2,
+          });
           await interaction.editReply({
             embeds: [
-              statEmbed(
-                profile,
-                startDate,
-                endDate,
-                stats,
-                config,
-                reportOptions(
+              statEmbed(profile, startDate, endDate, stats, config, {
+                ...reportOptions(
                   STAT_PERIODS.find((p) => p.value === period)?.name,
                 ),
-              ),
+                renewConsent: profile.consent_version < 2,
+              }),
             ],
           });
         } finally {
@@ -325,7 +323,9 @@ async function automaticReport() {
         // Do not publish reports for users who have left the server.
         const guild = await client.guilds.fetch(config.guildId);
         await guild.members.fetch({ user: p.discord_id, force: true });
-        const stats = await provider.daily(p, date);
+        const stats = await provider.daily(p, date, {
+          detailed: p.consent_version >= 2,
+        });
         if (!stats.complete) {
           console.warn("Incomplete report; will retry.");
           continue;

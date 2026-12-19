@@ -1,6 +1,6 @@
 # Valorant Daily Bot
 
-Version 0.4.0. A small Discord bot built with Node.js, discord.js, and SQLite. It supports one private Discord server. Demo mode is enabled by default so that you can test the bot without using real player data.
+Version 0.5.0. A small Discord bot built with Node.js, discord.js, and SQLite. It supports one private Discord server. Demo mode is enabled by default so that you can test the bot without using real player data.
 
 ## Features and commands
 
@@ -19,6 +19,31 @@ If you set `STATS_CHANNEL_ID`, the bot automatically publishes each linked playe
 
 By default, the bot counts competitive matches (`MATCH_MODE=competitive`). Set `MATCH_MODE=all` to include matches with a clear two-team outcome. Deathmatch and unfinished matches without an outcome are not counted as wins or losses. Draws are reported separately. Win rate = total wins / (wins + losses + draws), not the average of daily percentages.
 
+## Performance update in v0.5.0
+
+The existing `/stats` command now supports a detailed report for today's matches, yesterday and the last seven calendar days. Automatic daily reports use the same presentation for players who have agreed to the expanded data scope.
+
+- Current rank and RR are taken from the platform-specific v3 MMR endpoint. The rank shown is current, not the historical rank on the selected date.
+- Period RR change is the sum of rating changes matched by match UUID using the v2 MMR history endpoint. Only competitive matches are included in this sum, even in all-modes reports. If a rating update is missing, the report displays unavailable with the matched/expected count; it does not estimate a rating change or confuse zero with unavailable.
+- K/D = total kills divided by total deaths; ACS = total combat score divided by total completed rounds; HS% = total head hits divided by total head, body and leg hits. Missing inputs or a zero denominator display an em dash. Rates are calculated across the selected period, not as averages of individual match rates.
+- Recent matches: the latest three confirmed matches inside the selected period, with map, agent, team score, K/D/A and available per-match RR. The weekly report keeps its seven-day breakdown.
+- Rank artwork comes from the public [Valorant-API competitive tiers endpoint](https://valorant-api.com/). Only the public tier metadata is requested; the HenrikDev key and player identifiers are never sent to that service. Icons are cached and optional. A failure to fetch MMR, RR history or artwork does not prevent the original match statistics from being reported.
+- Match history is limited to the configured existing retrieval cap. The MMR history endpoint may not cover every match in a weekly report. A newly finished match may not yet have a rating update. No live credentials are bundled; API integration is covered with mocked responses and should be tested on the authorized private server.
+
+### Upgrade from v0.4.0
+
+Back up `DB_PATH` with the bot stopped, then replace the code, preserving `.env` and the existing database. The bot applies a small migration to add the consent scope while keeping all existing accounts and sent-report records. An existing user runs `/register` once more to consent to sharing detailed performance and current rank/RR. Until then, their basic report continues to work. Newly registered users receive the detailed report immediately.
+
+No slash command definitions or npm dependencies changed. With a GitHub-connected host, commit only the source and lockfile changes and push to the deployed branch. Ensure the SQLite data directory is durable across deployments before replacing the running instance. Never commit `.env`, the database, or `node_modules`.
+
+```bash
+npm ci
+npm test
+npm start
+```
+
+The proposed `/rank`, `/matches`, `/performance`, `/agents`, `/maps`, `/leaderboard` and `/profile` commands are not implemented in this version.
+
 ## Visual update in v0.4.0
 
 Daily, weekly and automatic reports now use branded Discord embeds, result-aware colors, a signed win/loss balance, a win-rate bar, and a compact weekly table. Registration, confirmation and error messages also use consistent embeds. The bot uses its own Discord avatar in embed headers.
@@ -32,7 +57,7 @@ The original profile artwork is included at `assets/bot-avatar.png`. To change t
 3. Run `npm ci` if dependencies are not already installed, then `npm test` and `npm start`.
 4. Upload the included avatar separately using the Developer Portal.
 
-No command definitions or database schema changed in v0.4.0. There is no need to re-register commands or relink accounts.
+No command definitions or database schema changed in the v0.4.0 visual-only release. See the v0.5.0 upgrade instructions for expanded consent.
 
 ## 1. Set up your Discord application
 
@@ -169,7 +194,7 @@ Pagination and match parsing are covered by mock response tests. The visual upda
 
 ### Stored data
 
-The SQLite database stores only the linked Discord ID, PUUID, player name, tag, region, data source, consent timestamp, and report delivery records. It does not store full match history or the details of other players.
+The SQLite database stores only the linked Discord ID, PUUID, player name, tag, region, data source, consent timestamp, consent version, and report delivery records. It does not store full match history or the details of other players.
 
 Unlinking deletes the account association but does not delete messages already posted on Discord. Keep the database in a directory accessible only to the bot owner or service user. The bot checks current server membership before publishing an automatic report. Official Riot access requires replacing the experimental adapter and the self-declared ownership confirmation with authenticated RSO linking.
 
@@ -212,6 +237,7 @@ valorant-daily-bot/
     config.js                Configuration and validation
     db.js                    Persistent account associations in SQLite
     embeds.js                Branded reports and status message formatting
+    performance.js           Match-level metrics, rank and RR normalization
     provider.js              Demo and experimental HenrikDev data providers
     stats.js                 Match summaries and calendar date helpers
   test/                      Unit tests and mock API response tests

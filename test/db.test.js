@@ -24,3 +24,38 @@ test("Account linking, re-registration, and withdrawal of consent", () => {
     db.close();
   }
 });
+
+test("Legacy profiles retain their consent scope and reports after schema migration", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "valorant-db-"));
+  const path = join(dir, "bot.sqlite");
+  try {
+    const old = new DatabaseSync(path);
+    old.exec(`CREATE TABLE profiles (discord_id TEXT PRIMARY KEY, puuid TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL, tag TEXT NOT NULL, region TEXT NOT NULL, source TEXT NOT NULL, consent_at TEXT NOT NULL);
+      INSERT INTO profiles VALUES ('123','p','Nick','EUW','eu','henrik','2026-12-01T10:00:00Z');
+      CREATE TABLE reports (date TEXT NOT NULL, discord_id TEXT NOT NULL REFERENCES profiles(discord_id) ON DELETE CASCADE,
+        PRIMARY KEY(date,discord_id));
+      INSERT INTO reports VALUES ('2026-12-18','123');`);
+    old.close();
+    const db = openDb(path);
+    try {
+      assert.equal(db.get("123", "henrik").consent_version, 1);
+      assert.equal(db.sent("2026-12-18", "123"), true);
+      db.register(
+        "123",
+        { puuid: "p", name: "Nick", tag: "EUW", region: "eu" },
+        "henrik",
+      );
+      assert.equal(db.get("123", "henrik").consent_version, 2);
+      assert.equal(db.sent("2026-12-18", "123"), true);
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

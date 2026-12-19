@@ -14,7 +14,8 @@ export function openDb(path) {
       tag TEXT NOT NULL,
       region TEXT NOT NULL,
       source TEXT NOT NULL,
-      consent_at TEXT NOT NULL
+      consent_at TEXT NOT NULL,
+      consent_version INTEGER NOT NULL DEFAULT 1
     );
     CREATE TABLE IF NOT EXISTS reports (
       date TEXT NOT NULL,
@@ -22,6 +23,16 @@ export function openDb(path) {
       PRIMARY KEY(date, discord_id)
     );
   `);
+  if (
+    !db
+      .prepare("PRAGMA table_info(profiles)")
+      .all()
+      .some((column) => column.name === "consent_version")
+  ) {
+    db.exec(
+      "ALTER TABLE profiles ADD COLUMN consent_version INTEGER NOT NULL DEFAULT 1",
+    );
+  }
   return {
     get: (id, source) =>
       db
@@ -43,10 +54,10 @@ export function openDb(path) {
           db.prepare("DELETE FROM reports WHERE discord_id=?").run(id);
         }
         db.prepare(
-          `INSERT INTO profiles(discord_id,puuid,name,tag,region,source,consent_at)
-          VALUES (?,?,?,?,?,?,?) ON CONFLICT(discord_id) DO UPDATE SET
+          `INSERT INTO profiles(discord_id,puuid,name,tag,region,source,consent_at,consent_version)
+          VALUES (?,?,?,?,?,?,?,2) ON CONFLICT(discord_id) DO UPDATE SET
           puuid=excluded.puuid, name=excluded.name, tag=excluded.tag, region=excluded.region,
-          source=excluded.source, consent_at=excluded.consent_at`,
+          source=excluded.source, consent_at=excluded.consent_at, consent_version=excluded.consent_version`,
         ).run(
           id,
           profile.puuid,
