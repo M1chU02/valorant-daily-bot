@@ -1,6 +1,12 @@
-import { SlashCommandBuilder } from "discord.js";
+import {
+  SlashCommandBuilder,
+  PermissionFlagsBits,
+  InteractionContextType,
+  ApplicationIntegrationType,
+} from "discord.js";
 import { STAT_PERIODS } from "./stats.js";
 import { LEADERBOARD_TYPES } from "./analysis.js";
+import { REPORT_CHANNEL_TYPES } from "./guild-setup.js";
 
 function periodCommand(name, description, defaultPeriod) {
   return new SlashCommandBuilder()
@@ -16,6 +22,23 @@ function periodCommand(name, description, defaultPeriod) {
 }
 
 export const commands = [
+  new SlashCommandBuilder()
+    .setName("setup")
+    .setDescription("Configure automatic reports for this server")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addChannelOption((o) =>
+      o
+        .setName("channel")
+        .setDescription("Channel for automatic daily reports")
+        .addChannelTypes(...REPORT_CHANNEL_TYPES)
+        .setRequired(false),
+    )
+    .addBooleanOption((o) =>
+      o
+        .setName("disable")
+        .setDescription("Turn off automatic reports")
+        .setRequired(false),
+    ),
   new SlashCommandBuilder()
     .setName("register")
     .setDescription("Link your own Riot account to Discord")
@@ -80,4 +103,9 @@ export const commands = [
     "Show your account and match performance overview",
     "last 7 days",
   ),
-].map((c) => c.toJSON());
+].map((c) =>
+  c
+    .setContexts(InteractionContextType.Guild)
+    .setIntegrationTypes(ApplicationIntegrationType.GuildInstall)
+    .toJSON(),
+);

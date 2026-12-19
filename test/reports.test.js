@@ -85,7 +85,7 @@ function inspect(embeds) {
   return embeds.map((e) => e.toJSON());
 }
 
-test("All ten slash command definitions and their options are valid", () => {
+test("All eleven slash command definitions and their options are valid", () => {
   assert.deepEqual(commands.map((c) => c.name).sort(), [
     "agents",
     "leaderboard",
@@ -95,6 +95,7 @@ test("All ten slash command definitions and their options are valid", () => {
     "profile",
     "rank",
     "register",
+    "setup",
     "stats",
     "unregister",
   ]);

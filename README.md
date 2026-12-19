@@ -1,12 +1,15 @@
 # Valorant Daily Bot
 
-Version 0.6.0. A small Discord bot built with Node.js, discord.js, and SQLite. It supports one private Discord server. Demo mode is enabled by default so that you can test the bot without using real player data.
+Version 0.7.0. A small Discord bot built with Node.js, discord.js, and SQLite. It supports multiple Discord servers with separate channel settings, linked accounts and rankings. Demo mode is enabled by default so that you can test the bot without using real player data.
 
 ## Features and commands
 
 | Command                             | Description                                                                                          |
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `/register nickname:M1chU tag:#EUW` | Link your own Riot ID to Discord and confirm your consent.                                           |
+| `/setup channel:#valorant`          | Server managers select or change the automatic report channel.                                       |
+| `/setup disable:True`               | Disable automatic reports for this server.                                                           |
+| `/setup`                            | View the current automatic report settings.                                                          |
+| `/register nickname:M1chU tag:#EUW` | Link your own Riot ID to the current Discord server and confirm your consent.                        |
 | `/stats`                            | Show today's match summary in the current channel.                                                   |
 | `/stats period:Today`               | Same as `/stats` without an option.                                                                  |
 | `/stats period:Yesterday`           | Show results from the previous calendar day.                                                         |
@@ -22,9 +25,31 @@ Version 0.6.0. A small Discord bot built with Node.js, discord.js, and SQLite. I
 
 The `period` option is optional. It defaults to today for `/stats` and the last seven days for `/performance`, `/agents`, `/maps` and `/profile`. Discord displays three choices; their internal values are `today`, `yesterday`, and `7d`. Both ends of the date range are inclusive. Dates use the `TZ_NAME` time zone (default: `Europe/Warsaw`). For example, on December 18, the last seven days cover December 12–18.
 
-If you set `STATS_CHANNEL_ID`, the bot automatically publishes each linked player's previous-day summary between 00:30 and 00:59 local time. Reports are disabled by default. Published report dates are stored in SQLite to avoid routine duplicates. Match dates are based on the time a match starts. Matches that start before midnight but finish after the automatic report is published may be missing from that report.
+If a server manager configures `/setup channel`, the bot automatically publishes each player linked on that server's previous-day summary between 00:30 and 00:59 local time. Reports are disabled by default on new servers. Published report dates are stored in SQLite to avoid routine duplicates. Match dates are based on the time a match starts. Matches that start before midnight but finish after the automatic report is published may be missing from that report.
 
 By default, the bot counts competitive matches (`MATCH_MODE=competitive`). Set `MATCH_MODE=all` to include matches with a clear two-team outcome. Deathmatch and unfinished matches without an outcome are not counted as wins or losses. Draws are reported separately. Win rate = total wins / (wins + losses + draws), not the average of daily percentages.
+
+## Multi-server update in v0.7.0
+
+A single process and a single SQLite database serve multiple Discord servers. The standard Discord invite selects the server, not the desired destination for automatic reports. After installation, a member with **Manage Server** permission runs `/setup channel:#valorant` and chooses a text or announcement channel through Discord's channel picker. If the server has an accessible system channel, the bot posts a welcome message with setup instructions when it joins. No report channel is chosen automatically.
+
+- Run `/setup` to view the current configuration, `/setup channel:#another-channel` to change it, or `/setup disable:True` to disable posting without removing accounts.
+- The selected channel must belong to the same server and the bot must have View Channel, Send Messages and Embed Links permissions there. Invalid channels are rejected.
+- Accounts, leaderboard participation, report settings and delivered-report records are all scoped by Discord server ID. The same Discord and Riot account can be linked on multiple servers independently. Users must consent on each server, and unlinking affects only the current server. Removing the bot from a server while it is online removes that server's settings and linked records.
+- Automatic reports use the selected channel on each server; manually requested reports still appear in the channel in which a command is invoked. The time zone, match mode, platform, API key and API request queue are shared across the bot. All server reports use the global 00:30 schedule in `TZ_NAME`. The amount of work is constrained by API rate limits.
+- All eleven slash commands are registered globally for guild installations, not in DMs. The bot uses the same token and application ID on every server. No extra bot instance is necessary.
+- The HenrikDev integration remains for authorized private testing only. Multi-server support does not authorize public distribution or replace Riot Sign On.
+
+### Upgrade from v0.6.0
+
+1. Stop the bot on the host. Download a backup of the existing SQLite database (and any associated journal files). Do not replace `data/` or the database location configured in `DB_PATH`.
+2. Leave the existing `DISCORD_GUILD_ID` and `STATS_CHANNEL_ID` in the host's .env for this upgrade: they identify which server owns the existing profiles and report channel. **Do not remove or change the old server ID before migration.** For a legacy database containing profiles, startup refuses to migrate without that ID instead of dropping or misassigning records.
+3. Replace only the code files and run `npm ci`, `npm test` and `npm run commands` with the existing Discord application credentials. The command script registers global commands and then removes the old guild-specific copies for the original server.
+4. Start the new bot on the host. Its transactional database migration preserves existing player links, consent scope, leaderboard opt-in, report delivery records and the existing report channel for the original server. New servers have no configured report channel until setup.
+5. Check `/stats` and `/setup` on your original server. If successful, the legacy ID variables are no longer required. Channel settings are saved in SQLite, so an administrator's later choices are not overwritten on restart.
+6. Invite the same application to another authorized server and use `/setup channel:#valorant` there. Each participant uses `/register` on that server. Global commands may take some time to become visible in Discord.
+
+Keep the database on persistent hosting storage and out of Git. A deployment that deletes the database directory will still lose local data; back up before updates.
 
 ## Analytics update in v0.6.0
 
@@ -48,7 +73,7 @@ All seven analytics commands are implemented alongside the expanded `/stats` and
    npm run commands
    ```
 
-   The last command is required once for this upgrade: it registers the full set of ten slash commands on the configured Discord server.
+   The last command is required after changes to slash command definitions. In v0.7.0 it registers the full set of eleven commands globally.
 
 4. Start the updated bot with `npm start`, or deploy the updated files through your existing GitHub-connected host and restart the service. Ensure only one instance of the bot runs and the persistent SQLite directory survives deployments.
 5. The migration preserves linked accounts, prior consent scopes and sent-report records. Users who already consented to detailed statistics in v0.5.0 can use the new individual commands immediately. Older basic-only registrations can still use basic `/stats`; register again to enable detailed reporting. To join the leaderboard, each participant must choose the optional leaderboard consent.
@@ -113,14 +138,15 @@ No command definitions or database schema changed in the v0.4.0 visual-only rele
 5. Grant **View Channels**, **Send Messages**, and **Embed Links**.
 6. Save the settings and open the generated installation link. Choose your test server and authorize the application. You must have permission to manage the selected server.
 7. Make sure the bot is allowed to view and send messages in the intended channel. Channel-specific permission overrides can affect the bot's access.
+8. The same bot can be installed on additional servers with the same link. Discord's **Public Bot** setting controls whether other authorized server managers can invite it; keep distribution restricted to permitted testing until the official data integration is ready. Registering global commands does not require making the bot public.
 
 See the [Discord first bot tutorial](https://docs.discord.com/developers/quick-start/getting-started) for the appearance of these settings. The example in that tutorial uses HTTP interactions; this project uses the Gateway instead.
 
-### Obtain your server and channel IDs
+### Legacy server and channel IDs (upgrades only)
 
 1. In the Discord desktop app, go to **User Settings → Advanced** and enable **Developer Mode**.
-2. Right-click the server icon, choose **Copy Server ID**, and place that ID in `DISCORD_GUILD_ID`.
-3. If you want automatic reports, right-click the desired text channel, choose **Copy Channel ID**, and place that ID in `STATS_CHANNEL_ID`. Otherwise, leave it empty.
+2. For upgrades from a single-server release, right-click the original server icon, choose **Copy Server ID**, and ensure that ID stays in `DISCORD_GUILD_ID` until migration completes.
+3. Keep the existing `STATS_CHANNEL_ID` for the one-time channel migration. Fresh installations do not need either ID. Use `/setup channel` on each server instead.
 
 The IDs are not API secrets. Your bot token and API key are secrets. Never commit or share the `.env` file.
 
@@ -154,7 +180,7 @@ Fill in your credentials in `.env`:
 ```env
 DISCORD_TOKEN=YOUR_DISCORD_BOT_TOKEN
 DISCORD_CLIENT_ID=YOUR_APPLICATION_ID
-DISCORD_GUILD_ID=YOUR_DISCORD_SERVER_ID
+DISCORD_GUILD_ID=
 
 DATA_SOURCE=demo
 HENRIK_API_KEY=
@@ -179,13 +205,13 @@ npm start
 Expected console output:
 
 ```text
-Slash commands registered on the Discord server.
+Global slash commands registered. They will be available on every installed server.
 Bot online: Valorant Daily Bot (demo)
 ```
 
-Use `/register` in your Discord test server, confirm the account-linking message, and try `/stats` with each of the available period options.
+Use `/setup channel:#valorant` as a server manager to configure automatic reports. Use `/register` in your Discord test server, confirm the account-linking message, and try `/stats` with each of the available period options.
 
-The command registration script replaces this application's guild-specific command list on the configured server. Run it again whenever command definitions change. Leave the Node.js process running to keep the bot online. Press Ctrl+C to stop it.
+The command registration script replaces this application's global command list. If the legacy guild ID is configured, it removes the old guild-specific copies after successful global registration. Run it again whenever command definitions change. Leave the Node.js process running to keep the bot online. Press Ctrl+C to stop it.
 
 ## 3. Match data provider and player privacy
 
@@ -228,9 +254,9 @@ Pagination and match parsing are covered by mock response tests. The visual upda
 
 ### Stored data
 
-The SQLite database stores only the linked Discord ID, PUUID, player name, tag, region, data source, consent timestamp, consent version, leaderboard opt-in, and report delivery records. It does not store full match history or the details of other players.
+The SQLite database stores server IDs, their selected report channel IDs, the linked Discord ID, PUUID, player name, tag, region, data source, consent timestamp, consent version, leaderboard opt-in, and report delivery records, scoped to each server. It does not store full match history or the details of other players.
 
-Unlinking deletes the account association but does not delete messages already posted on Discord. Keep the database in a directory accessible only to the bot owner or service user. The bot checks current server membership before publishing an automatic report. Official Riot access requires replacing the experimental adapter and the self-declared ownership confirmation with authenticated RSO linking.
+Unlinking deletes the account association on the current server but does not delete messages already posted on Discord. Keep the database in a directory accessible only to the bot owner or service user. The bot checks current server membership before publishing an automatic report. Official Riot access requires replacing the experimental adapter and the self-declared ownership confirmation with authenticated RSO linking.
 
 ## 4. Free hosting
 
@@ -272,8 +298,10 @@ valorant-daily-bot/
     commands.js              Slash command registration
     command-definitions.js   Command and period option definitions
     config.js                Configuration and validation
-    db.js                    Persistent account associations in SQLite
+    daily-reports.js         Per-server automatic report delivery
+    db.js                    Guild-scoped settings and account associations in SQLite
     embeds.js                Branded reports and status message formatting
+    guild-setup.js           Guild permissions and report channel configuration
     performance.js           Match-level metrics, rank and RR normalization
     provider.js              Demo and experimental HenrikDev data providers
     report-embeds.js         Analytics command message formatting
@@ -292,7 +320,7 @@ Never share `DISCORD_TOKEN`, `HENRIK_API_KEY`, or your private `.env`. If a secr
 
 ## 6. Upgrade from v0.1.0 or v0.2.0
 
-Stop the bot. Keep your existing `.env` and `data/` directory, especially the SQLite database. Replace the project source files with this version. No database migration or account re-registration is required if the data source remains the same.
+Stop the bot. Keep your existing `.env` and `data/` directory, especially the SQLite database. Replace the project source files with this version. Follow the v0.7.0 upgrade instructions for the database migration; preserve the original server ID and old channel ID until it completes.
 
 In v0.3.0, all project documentation, bot messages, command descriptions, comments, and tests are in English. The slash command options `nick` and `okres` are now `nickname` and `period`. Re-register the commands so Discord displays the updated option names and labels.
 
@@ -306,4 +334,4 @@ If you use systemd, restart the service after updating instead of starting anoth
 
 ## 7. Release status
 
-All 42 local tests pass, including the original match, date, reporting and consent tests, and new command definitions, analytics embeds, rating and account endpoints, cache behavior, coverage warnings, leaderboard ordering and opt-in checks. This release has been verified using deterministic demo data and mocked API responses. The new features have not been tested with live Discord or HenrikDev credentials and have not been deployed by this release process.
+All 49 local tests pass, including the original match, date, reporting and consent tests, and new command definitions, analytics embeds, rating and account endpoints, cache behavior, coverage warnings, leaderboard ordering, opt-in checks, multi-server isolation, global command definitions, legacy migration and per-server report delivery. This release has been verified using deterministic demo data and mocked API responses. The new features have not been tested with live Discord or HenrikDev credentials and have not been deployed by this release process.

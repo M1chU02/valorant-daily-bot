@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { openDb } from "../src/db.js";
 
 test("Account linking, re-registration, and withdrawal of consent", () => {
-  const db = openDb(":memory:");
+  const database = openDb(":memory:");
+  const db = database.guild("guild-a");
   const profile = { puuid: "p", name: "Nick", tag: "EUW", region: "eu" };
   try {
     assert.equal(db.get("123", "demo"), undefined);
@@ -21,7 +22,7 @@ test("Account linking, re-registration, and withdrawal of consent", () => {
     assert.equal(db.remove("123"), 1);
     assert.equal(db.list("demo").length, 0);
   } finally {
-    db.close();
+    database.close();
   }
 });
 
@@ -41,9 +42,15 @@ test("Legacy profiles retain their consent scope and reports after schema migrat
         PRIMARY KEY(date,discord_id));
       INSERT INTO reports VALUES ('2026-12-18','123');`);
     old.close();
-    const db = openDb(path);
+    const database = openDb(path, {
+      legacyGuildId: "guild-a",
+      legacyChannelId: "channel-a",
+    });
+    const db = database.guild("guild-a");
     try {
       assert.equal(db.get("123", "henrik").consent_version, 1);
+      assert.equal(db.channel(), "channel-a");
+      assert.equal(database.guild("guild-b").get("123", "henrik"), undefined);
       assert.equal(db.get("123", "henrik").leaderboard_opt_in, 0);
       assert.equal(db.sent("2026-12-18", "123"), true);
       db.register(
@@ -68,7 +75,7 @@ test("Legacy profiles retain their consent scope and reports after schema migrat
       assert.equal(db.get("123", "henrik").leaderboard_opt_in, 0);
       assert.equal(db.sent("2026-12-18", "123"), true);
     } finally {
-      db.close();
+      database.close();
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

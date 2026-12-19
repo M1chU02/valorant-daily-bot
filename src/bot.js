@@ -20,10 +20,19 @@ import {
 } from "./report-service.js";
 import { collectLeaderboard, sortLeaderboard } from "./analysis.js";
 import { leaderboardEmbed } from "./report-embeds.js";
-import { statEmbed, statusEmbed, safeText } from "./embeds.js";
+import { statusEmbed, safeText } from "./embeds.js";
+import {
+  canSendReports,
+  canManageSetup,
+  configureReports,
+} from "./guild-setup.js";
+import { publishDailyReports, userKey } from "./daily-reports.js";
 
 validateConfig();
-const db = openDb(config.dbPath);
+const db = openDb(config.dbPath, {
+  legacyGuildId: config.legacyGuildId,
+  legacyChannelId: config.legacyChannelId,
+});
 const provider = createProvider(config);
 const client = new Client({
   intents: [GatewayIntentBits.Guilds],
@@ -59,10 +68,59 @@ function publicError(error) {
 }
 
 client.on(Events.InteractionCreate, async (interaction) => {
-  if (!interaction.inGuild() || interaction.guildId !== config.guildId) return;
+  if (!interaction.inGuild() || !client.guilds.cache.has(interaction.guildId))
+    return;
+  const guildId = interaction.guildId;
+  const store = db.guild(guildId);
   const user = interaction.user.id;
+  const key = userKey(guildId, user);
   try {
     if (interaction.isChatInputCommand()) {
+      if (interaction.commandName === "setup") {
+        if (!canManageSetup(interaction.memberPermissions)) {
+          await interaction.reply({
+            ...notice(
+              "Permission required",
+              "You need Manage Server permission to configure automatic reports.",
+              "warning",
+            ),
+            flags: hidden,
+          });
+          return;
+        }
+        await interaction.deferReply({ flags: hidden });
+        const guild = interaction.guild || (await client.guilds.fetch(guildId));
+        const channel = interaction.options.getChannel("channel");
+        const disable = interaction.options.getBoolean("disable") === true;
+        const resolvedChannel = channel
+          ? await guild.channels.fetch(channel.id)
+          : null;
+        const botMember = resolvedChannel
+          ? guild.members.me || (await guild.members.fetchMe())
+          : null;
+        if (channel && !resolvedChannel) {
+          await interaction.editReply(
+            notice(
+              "Channel unavailable",
+              "Select a channel that still exists.",
+              "warning",
+            ),
+          );
+          return;
+        }
+        if (!client.guilds.cache.has(guildId)) return;
+        const result = await configureReports({
+          store,
+          guild,
+          channel: resolvedChannel,
+          disable,
+          botMember,
+        });
+        await interaction.editReply(
+          notice(result.title, result.description, result.tone),
+        );
+        return;
+      }
       if (interaction.commandName === "register") {
         let riot;
         try {
@@ -79,9 +137,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
         }
         // Obtain consent before fetching any player data.
         for (const [id, request] of pending)
-          if (request.user === user) pending.delete(id);
+          if (request.user === user && request.guildId === guildId)
+            pending.delete(id);
         const id = randomUUID();
-        pending.set(id, { user, riot, expires: Date.now() + 300000 });
+        pending.set(id, { user, guildId, riot, expires: Date.now() + 300000 });
         const row = new ActionRowBuilder().addComponents(
           new ButtonBuilder()
             .setCustomId("consent:" + id)
@@ -116,7 +175,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         return;
       }
       if (interaction.commandName === "unregister") {
-        if (busy.has(user)) {
+        if (busy.has(key)) {
           await interaction.reply({
             ...notice(
               "Please wait",
@@ -128,16 +187,17 @@ client.on(Events.InteractionCreate, async (interaction) => {
           return;
         }
         for (const [id, request] of pending)
-          if (request.user === user) pending.delete(id);
-        const old = db.get(user, config.source);
-        const removed = db.remove(user);
+          if (request.user === user && request.guildId === guildId)
+            pending.delete(id);
+        const old = store.get(user, config.source);
+        const removed = store.remove(user);
         if (old) provider.forget(old);
         await interaction.reply({
           flags: hidden,
           ...notice(
             removed ? "Account unlinked" : "No linked account",
             removed
-              ? "The bot will no longer retrieve your stats. Previous messages remain in the channel."
+              ? "Your account is unlinked from this server. Links on other servers are unchanged. Previous messages remain in the channel."
               : "Use /register to link your Riot ID.",
             removed ? "neutral" : "warning",
           ),
@@ -146,7 +206,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
       if (REPORT_COMMANDS.includes(interaction.commandName)) {
         const command = interaction.commandName;
-        const profile = db.get(user, config.source);
+        const profile = store.get(user, config.source);
         if (!profile) {
           await interaction.reply({
             ...notice(
@@ -169,9 +229,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
           });
           return;
         }
-        const cooldownKey = user + ":" + command;
+        const cooldownKey = key + ":" + command;
         if (
-          busy.has(user) ||
+          busy.has(key) ||
           (lastRequest.get(cooldownKey) || 0) > Date.now() - 15000 ||
           (command === "leaderboard" && leaderboardBusy)
         ) {
@@ -185,7 +245,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
           });
           return;
         }
-        busy.add(user);
+        busy.add(key);
         lastRequest.set(cooldownKey, Date.now());
         if (command === "leaderboard") leaderboardBusy = true;
         try {
@@ -199,8 +259,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
               config,
               reportOptions("Last 7 days"),
             );
+            const guild =
+              interaction.guild || (await client.guilds.fetch(guildId));
             const currentConsent = (p) => {
-              const current = db.get(p.discord_id, config.source);
+              const current = store.get(p.discord_id, config.source);
               return Boolean(
                 current &&
                 current.puuid === p.puuid &&
@@ -211,10 +273,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
             const isEligible = async (p) => {
               if (!currentConsent(p)) return false;
               try {
-                await interaction.guild.members.fetch({
-                  user: p.discord_id,
-                  force: true,
-                });
+                await guild.members.fetch({ user: p.discord_id, force: true });
               } catch (error) {
                 if (error.code === 10007) return false;
                 throw error;
@@ -222,7 +281,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
               return currentConsent(p);
             };
             const result = await collectLeaderboard({
-              profiles: db.list(config.source),
+              profiles: store.list(config.source),
               provider,
               type,
               startDate: selected.startDate,
@@ -234,9 +293,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
               result.entries.filter(currentConsent),
               type,
             );
-            await interaction.editReply({
-              embeds: [leaderboardEmbed(result, type, config, selected)],
-            });
+            if (client.guilds.cache.has(guildId))
+              await interaction.editReply({
+                embeds: [leaderboardEmbed(result, type, config, selected)],
+              });
           } else {
             const period = PERIOD_COMMANDS.includes(command)
               ? interaction.options.getString("period")
@@ -255,10 +315,11 @@ client.on(Events.InteractionCreate, async (interaction) => {
               now,
               options: reportOptions(),
             });
-            await interaction.editReply({ embeds });
+            if (client.guilds.cache.has(guildId))
+              await interaction.editReply({ embeds });
           }
         } finally {
-          busy.delete(user);
+          busy.delete(key);
           if (command === "leaderboard") leaderboardBusy = false;
         }
         return;
@@ -270,7 +331,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
     ) {
       const [action, id] = interaction.customId.split(":");
       const request = pending.get(id);
-      if (!request || request.expires < Date.now() || request.user !== user) {
+      if (
+        !request ||
+        request.expires < Date.now() ||
+        request.user !== user ||
+        request.guildId !== guildId
+      ) {
         await interaction.reply({
           flags: hidden,
           ...notice(
@@ -281,7 +347,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         });
         return;
       }
-      if (busy.has(user)) {
+      if (busy.has(key)) {
         await interaction.reply({
           flags: hidden,
           ...notice(
@@ -305,7 +371,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         });
         return;
       }
-      busy.add(user);
+      busy.add(key);
       try {
         await interaction.update({
           content: null,
@@ -317,20 +383,21 @@ client.on(Events.InteractionCreate, async (interaction) => {
           components: [],
         });
         const profile = await provider.account(request.riot);
-        const owner = db.owner(profile.puuid);
+        if (!client.guilds.cache.has(guildId)) return;
+        const owner = store.owner(profile.puuid);
         if (owner && owner.discord_id !== user) {
           await interaction.editReply({
             ...notice(
               "Account already linked",
-              "This Riot ID is already linked to another Discord account.",
+              "This Riot ID is already linked to another Discord account on this server.",
               "warning",
             ),
           });
           return;
         }
-        const previous = db.get(user, config.source);
+        const previous = store.get(user, config.source);
         if (previous) provider.forget(previous);
-        db.register(user, profile, config.source, {
+        store.register(user, profile, config.source, {
           leaderboard: action === "consent-board",
         });
         await interaction.editReply({
@@ -348,7 +415,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
           ),
         });
       } finally {
-        busy.delete(user);
+        busy.delete(key);
       }
     }
   } catch (error) {
@@ -371,6 +438,33 @@ client.on(Events.InteractionCreate, async (interaction) => {
   }
 });
 
+client.on(Events.GuildCreate, async (guild) => {
+  try {
+    if (db.guild(guild.id).channel()) return;
+    const channel = guild.systemChannel;
+    const botMember = guild.members.me || (await guild.members.fetchMe());
+    if (canSendReports(channel, guild.id, botMember)) {
+      await channel.send(
+        notice(
+          "Welcome to Valorant Daily",
+          "A server manager can run **/setup channel** and choose where automatic daily reports should appear. Use /register to link a Riot account. Automatic reports are disabled until configured.",
+        ),
+      );
+    }
+  } catch (error) {
+    console.warn("Welcome message could not be sent:", error.name);
+  }
+});
+
+client.on(Events.GuildDelete, (guild) => {
+  // Discord.js emits GuildUnavailable instead for temporary outages.
+  // Removing the bot withdraws this server's data and settings, not other servers'.
+  for (const [id, request] of pending)
+    if (request.guildId === guild.id) pending.delete(id);
+  for (const p of db.guild(guild.id).list(config.source)) provider.forget(p);
+  db.removeGuild(guild.id);
+});
+
 let reporting = false;
 async function automaticReport() {
   const now = new Date();
@@ -378,7 +472,7 @@ async function automaticReport() {
     if (request.expires < +now) pending.delete(id);
   for (const [id, time] of lastRequest)
     if (time < +now - 600000) lastRequest.delete(id);
-  if (!config.channelId || reporting || !client.isReady()) return;
+  if (reporting || !client.isReady()) return;
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: config.timezone,
     hour: "2-digit",
@@ -392,45 +486,15 @@ async function automaticReport() {
   reporting = true;
   try {
     const date = previousDate(localDate(now, config.timezone));
-    const channel = await client.channels.fetch(config.channelId);
-    if (!channel?.isSendable() || channel.guildId !== config.guildId)
-      throw new Error("Invalid report channel");
-    for (const p of db.list(config.source)) {
-      if (db.sent(date, p.discord_id) || busy.has(p.discord_id)) continue;
-      busy.add(p.discord_id);
-      try {
-        // Do not publish reports for users who have left the server.
-        const guild = await client.guilds.fetch(config.guildId);
-        await guild.members.fetch({ user: p.discord_id, force: true });
-        const stats = await provider.daily(p, date, {
-          detailed: p.consent_version >= 2,
-        });
-        if (!stats.complete) {
-          console.warn("Incomplete report; will retry.");
-          continue;
-        }
-        await channel.send({
-          embeds: [
-            statEmbed(
-              p,
-              date,
-              date,
-              stats,
-              config,
-              reportOptions("Daily report"),
-            ),
-          ],
-        });
-        db.markSent(date, p.discord_id);
-      } catch (error) {
-        if (error.code === 10007) {
-          db.remove(p.discord_id);
-          provider.forget(p);
-        } else console.warn("Report was not published:", error.name);
-      } finally {
-        busy.delete(p.discord_id);
-      }
-    }
+    await publishDailyReports({
+      db,
+      client,
+      provider,
+      config,
+      date,
+      busy,
+      reportOptions,
+    });
     const cutoff = new Date(+now - 30 * 86400000).toISOString().slice(0, 10);
     db.pruneReports(cutoff);
   } finally {
