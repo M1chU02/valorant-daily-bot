@@ -27,6 +27,7 @@ import {
   configureReports,
 } from "./guild-setup.js";
 import { publishDailyReports, userKey } from "./daily-reports.js";
+import { resolvePlayer, verifySharedPlayer } from "./player-lookup.js";
 
 validateConfig();
 const db = openDb(config.dbPath, {
@@ -165,12 +166,44 @@ client.on(Events.InteractionCreate, async (interaction) => {
               "#" +
               safeText(riot.tag) +
               "**\n\nConfirm that this is your own account and that you consent to retrieving and publishing your match results, performance, account summary and current rank/RR on this Discord server. " +
-              "\n\nLeaderboard participation is optional. Choose Link + join leaderboard to let other members request comparisons with your results. Choose Link account to stay out of rankings. You can change this by registering again, or withdraw using /unregister. " +
+              "\n\nLeaderboard participation is optional. Choose Link + join leaderboard to let other members request comparisons with your results. Choose Link account to stay out of rankings. You can change this by registering again, or withdraw using /unregister. Other members cannot request your individual reports unless you enable /privacy share:True. " +
               (config.source === "demo"
                 ? "Demo mode: no data is retrieved from Riot."
                 : "Private testing: data comes from the unofficial HenrikDev API; entering a nickname does not verify your Riot identity."),
             "brand",
           ),
+        });
+        return;
+      }
+      if (interaction.commandName === "privacy") {
+        const profile = store.get(user, config.source);
+        if (!profile || profile.consent_version < 2) {
+          await interaction.reply({
+            ...notice(
+              "Link your account first",
+              "Use /register to link your own account and agree to detailed reporting.",
+              "warning",
+            ),
+            flags: hidden,
+          });
+          return;
+        }
+        const share = interaction.options.getBoolean("share");
+        if (share !== null) {
+          store.setSharing(user, config.source, share);
+          if (!share) provider.forget(profile);
+        }
+        const enabled = store.get(user, config.source).stats_share_opt_in === 1;
+        await interaction.reply({
+          ...notice(
+            "Player lookup privacy",
+            "**Other players can request your reports: " +
+              (enabled ? "Enabled" : "Disabled") +
+              "**\n\n" +
+              "When enabled, members of this server can request and publish your match history, rank, profile and performance by Riot ID. This is separate from leaderboard participation and automatic reports. Use /privacy share:False to disable future requests. Previous Discord messages remain visible.",
+            enabled ? "success" : "neutral",
+          ),
+          flags: hidden,
         });
         return;
       }
@@ -206,8 +239,23 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
       if (REPORT_COMMANDS.includes(interaction.commandName)) {
         const command = interaction.commandName;
-        const profile = store.get(user, config.source);
-        if (!profile) {
+        const player =
+          command === "leaderboard"
+            ? null
+            : interaction.options.getString("player");
+        const target = resolvePlayer({
+          store,
+          requesterId: user,
+          source: config.source,
+          player,
+        });
+        const unavailable = () =>
+          notice(
+            "Player unavailable",
+            "That Riot ID is not available for lookup on this server. The player must link their own account using /register and enable /privacy share:True.",
+            "warning",
+          );
+        if (target.reason === "unlinked") {
           await interaction.reply({
             ...notice(
               "No linked account",
@@ -218,6 +266,22 @@ client.on(Events.InteractionCreate, async (interaction) => {
           });
           return;
         }
+        if (target.reason === "invalid") {
+          await interaction.reply({
+            ...notice(
+              "Invalid Riot ID",
+              "Enter the player in Name#Tag format.",
+              "warning",
+            ),
+            flags: hidden,
+          });
+          return;
+        }
+        if (target.reason === "unavailable") {
+          await interaction.reply({ ...unavailable(), flags: hidden });
+          return;
+        }
+        const { profile, other } = target;
         if (command !== "stats" && profile.consent_version < 2) {
           await interaction.reply({
             ...notice(
@@ -298,6 +362,20 @@ client.on(Events.InteractionCreate, async (interaction) => {
                 embeds: [leaderboardEmbed(result, type, config, selected)],
               });
           } else {
+            const guild = other
+              ? interaction.guild || (await client.guilds.fetch(guildId))
+              : null;
+            const eligible = () =>
+              verifySharedPlayer({
+                store,
+                profile,
+                source: config.source,
+                guild,
+              });
+            if (other && !(await eligible())) {
+              await interaction.editReply(unavailable());
+              return;
+            }
             const period = PERIOD_COMMANDS.includes(command)
               ? interaction.options.getString("period")
               : undefined;
@@ -315,6 +393,11 @@ client.on(Events.InteractionCreate, async (interaction) => {
               now,
               options: reportOptions(),
             });
+            // Sharing can be disabled or the account unlinked while we retrieve the report.
+            if (other && !(await eligible())) {
+              await interaction.editReply(unavailable());
+              return;
+            }
             if (client.guilds.cache.has(guildId))
               await interaction.editReply({ embeds });
           }
@@ -409,7 +492,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
               safeText(profile.tag) +
               "**\n\nYour profile is ready. Use /stats to view your results.\nLeaderboard participation: " +
               (action === "consent-board" ? "Enabled" : "Disabled") +
-              "." +
+              ".\nTo let other members look up your individual reports, use /privacy share:True." +
               (config.source === "demo" ? "\n\n**DEMO** • Sample data" : ""),
             "success",
           ),

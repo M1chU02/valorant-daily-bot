@@ -8,17 +8,29 @@ import { STAT_PERIODS } from "./stats.js";
 import { LEADERBOARD_TYPES } from "./analysis.js";
 import { REPORT_CHANNEL_TYPES } from "./guild-setup.js";
 
-function periodCommand(name, description, defaultPeriod) {
+function playerCommand(name, description) {
   return new SlashCommandBuilder()
     .setName(name)
     .setDescription(description)
     .addStringOption((o) =>
       o
-        .setName("period")
-        .setDescription("Defaults to " + defaultPeriod)
+        .setName("player")
+        .setDescription(
+          "Riot ID (Name#Tag) of a player who enabled sharing; defaults to you",
+        )
         .setRequired(false)
-        .addChoices(...STAT_PERIODS),
+        .setMaxLength(45),
     );
+}
+
+function periodCommand(name, description, defaultPeriod) {
+  return playerCommand(name, description).addStringOption((o) =>
+    o
+      .setName("period")
+      .setDescription("Defaults to " + defaultPeriod)
+      .setRequired(false)
+      .addChoices(...STAT_PERIODS),
+  );
 }
 
 export const commands = [
@@ -62,25 +74,36 @@ export const commands = [
     "today",
   ),
   new SlashCommandBuilder()
+    .setName("privacy")
+    .setDescription(
+      "Choose whether others can request your player reports on this server",
+    )
+    .addBooleanOption((o) =>
+      o
+        .setName("share")
+        .setDescription(
+          "Allow server members to look up your Riot ID and match statistics",
+        )
+        .setRequired(false),
+    ),
+  new SlashCommandBuilder()
     .setName("unregister")
     .setDescription("Unlink your account and withdraw consent"),
-  new SlashCommandBuilder()
-    .setName("rank")
-    .setDescription("Show your competitive rank, RR and recent rating changes"),
-  new SlashCommandBuilder()
-    .setName("matches")
-    .setDescription("Show your latest completed team matches")
-    .addIntegerOption((o) =>
-      o
-        .setName("limit")
-        .setDescription("Number of matches (default 5)")
-        .setRequired(false)
-        .addChoices(
-          { name: "5", value: 5 },
-          { name: "10", value: 10 },
-          { name: "20", value: 20 },
-        ),
-    ),
+  playerCommand("rank", "Show competitive rank, RR and recent rating changes"),
+  playerCommand(
+    "matches",
+    "Show the latest completed team matches",
+  ).addIntegerOption((o) =>
+    o
+      .setName("limit")
+      .setDescription("Number of matches (default 5)")
+      .setRequired(false)
+      .addChoices(
+        { name: "5", value: 5 },
+        { name: "10", value: 10 },
+        { name: "20", value: 20 },
+      ),
+  ),
   periodCommand(
     "performance",
     "Show detailed individual performance statistics",

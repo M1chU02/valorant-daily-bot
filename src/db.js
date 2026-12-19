@@ -18,6 +18,7 @@ const schema = `
     consent_at TEXT NOT NULL,
     consent_version INTEGER NOT NULL DEFAULT 1,
     leaderboard_opt_in INTEGER NOT NULL DEFAULT 0,
+    stats_share_opt_in INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (guild_id, discord_id),
     UNIQUE (guild_id, puuid)
   );
@@ -82,6 +83,11 @@ function initialize(db, legacyGuildId, legacyChannelId) {
       db.exec("DROP TABLE legacy_profiles");
     } else {
       db.exec(schema);
+      if (columns.length && !columns.includes("stats_share_opt_in")) {
+        db.exec(
+          "ALTER TABLE profiles ADD COLUMN stats_share_opt_in INTEGER NOT NULL DEFAULT 0",
+        );
+      }
       // Only a freshly created database uses the old environment settings.
       // Later restarts must not override an administrator's selected channel.
       if (!columns.length && legacyGuildId) {
@@ -129,6 +135,25 @@ export function openDb(path, { legacyGuildId, legacyChannelId } = {}) {
             "SELECT * FROM profiles WHERE guild_id=? AND source=? ORDER BY discord_id",
           )
           .all(guildId, source),
+      setSharing: (id, source, enabled) =>
+        db
+          .prepare(
+            "UPDATE profiles SET stats_share_opt_in=? WHERE guild_id=? AND discord_id=? AND source=? AND consent_version>=2",
+          )
+          .run(enabled ? 1 : 0, guildId, id, source).changes,
+      findByRiotId: (riot, source) => {
+        const normalize = (value) =>
+          String(value).normalize("NFC").toLowerCase();
+        const matches = db
+          .prepare("SELECT * FROM profiles WHERE guild_id=? AND source=?")
+          .all(guildId, source)
+          .filter(
+            (p) =>
+              normalize(p.name) === normalize(riot.name) &&
+              normalize(p.tag) === normalize(riot.tag),
+          );
+        return matches.length === 1 ? matches[0] : undefined;
+      },
       owner: (puuid) =>
         db
           .prepare(
@@ -152,7 +177,7 @@ export function openDb(path, { legacyGuildId, legacyChannelId } = {}) {
           ensureGuild(guildId);
           const old = db
             .prepare(
-              "SELECT puuid, source FROM profiles WHERE guild_id=? AND discord_id=?",
+              "SELECT puuid, source, stats_share_opt_in FROM profiles WHERE guild_id=? AND discord_id=?",
             )
             .get(guildId, id);
           if (old && (old.puuid !== profile.puuid || old.source !== source)) {
@@ -161,10 +186,11 @@ export function openDb(path, { legacyGuildId, legacyChannelId } = {}) {
             ).run(guildId, id);
           }
           db.prepare(
-            `INSERT INTO profiles(guild_id,discord_id,puuid,name,tag,region,source,consent_at,consent_version,leaderboard_opt_in)
-            VALUES (?,?,?,?,?,?,?,?,2,?) ON CONFLICT(guild_id,discord_id) DO UPDATE SET
+            `INSERT INTO profiles(guild_id,discord_id,puuid,name,tag,region,source,consent_at,consent_version,leaderboard_opt_in,stats_share_opt_in)
+            VALUES (?,?,?,?,?,?,?,?,2,?,?) ON CONFLICT(guild_id,discord_id) DO UPDATE SET
             puuid=excluded.puuid, name=excluded.name, tag=excluded.tag, region=excluded.region,
-            source=excluded.source, consent_at=excluded.consent_at, consent_version=excluded.consent_version, leaderboard_opt_in=excluded.leaderboard_opt_in`,
+            source=excluded.source, consent_at=excluded.consent_at, consent_version=excluded.consent_version, leaderboard_opt_in=excluded.leaderboard_opt_in,
+            stats_share_opt_in=excluded.stats_share_opt_in`,
           ).run(
             guildId,
             id,
@@ -175,6 +201,9 @@ export function openDb(path, { legacyGuildId, legacyChannelId } = {}) {
             source,
             new Date().toISOString(),
             leaderboard ? 1 : 0,
+            old?.puuid === profile.puuid && old.source === source
+              ? old.stats_share_opt_in
+              : 0,
           );
           db.exec("COMMIT");
         } catch (error) {

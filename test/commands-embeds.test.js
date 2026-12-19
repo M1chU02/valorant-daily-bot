@@ -14,15 +14,16 @@ const profile = { puuid: "p", region: "eu", name: "Test", tag: "EUW" };
 
 test("Discord: /stats supports three optional period choices", () => {
   const stats = commands.find((c) => c.name === "stats");
-  assert.equal(stats.options.length, 1);
-  assert.equal(stats.options[0].name, "period");
-  assert.equal(stats.options[0].required, false);
+  assert.equal(stats.options.length, 2);
+  assert.equal(stats.options[0].name, "player");
+  assert.equal(stats.options[1].name, "period");
+  assert.equal(stats.options[1].required, false);
   assert.deepEqual(
-    stats.options[0].choices.map((c) => c.value),
+    stats.options[1].choices.map((c) => c.value),
     ["today", "yesterday", "7d"],
   );
   assert.deepEqual(
-    stats.options[0].choices.map((c) => c.name),
+    stats.options[1].choices.map((c) => c.name),
     ["Today", "Yesterday", "Last 7 days"],
   );
   const register = commands.find((c) => c.name === "register");

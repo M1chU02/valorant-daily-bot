@@ -85,13 +85,14 @@ function inspect(embeds) {
   return embeds.map((e) => e.toJSON());
 }
 
-test("All eleven slash command definitions and their options are valid", () => {
+test("All twelve slash command definitions and their options are valid", () => {
   assert.deepEqual(commands.map((c) => c.name).sort(), [
     "agents",
     "leaderboard",
     "maps",
     "matches",
     "performance",
+    "privacy",
     "profile",
     "rank",
     "register",
@@ -102,15 +103,15 @@ test("All eleven slash command definitions and their options are valid", () => {
   for (const name of PERIOD_COMMANDS) {
     const options = commands.find((c) => c.name === name).options;
     assert.deepEqual(
-      options[0].choices.map((c) => c.value),
+      options[1].choices.map((c) => c.value),
       ["today", "yesterday", "7d"],
     );
-    assert.equal(options[0].required, false);
+    assert.equal(options[1].required, false);
   }
   assert.deepEqual(
     commands
       .find((c) => c.name === "matches")
-      .options[0].choices.map((c) => c.value),
+      .options[1].choices.map((c) => c.value),
     [5, 10, 20],
   );
   assert.deepEqual(

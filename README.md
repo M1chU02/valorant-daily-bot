@@ -1,33 +1,68 @@
 # Valorant Daily Bot
 
-Version 0.7.0. A small Discord bot built with Node.js, discord.js, and SQLite. It supports multiple Discord servers with separate channel settings, linked accounts and rankings. Demo mode is enabled by default so that you can test the bot without using real player data.
+Version 0.8.0. A small Discord bot built with Node.js, discord.js, and SQLite. It supports multiple Discord servers with separate channel settings, linked accounts and rankings. Demo mode is enabled by default so that you can test the bot without using real player data.
 
 ## Features and commands
 
-| Command                             | Description                                                                                          |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `/setup channel:#valorant`          | Server managers select or change the automatic report channel.                                       |
-| `/setup disable:True`               | Disable automatic reports for this server.                                                           |
-| `/setup`                            | View the current automatic report settings.                                                          |
-| `/register nickname:M1chU tag:#EUW` | Link your own Riot ID to the current Discord server and confirm your consent.                        |
-| `/stats`                            | Show today's match summary in the current channel.                                                   |
-| `/stats period:Today`               | Same as `/stats` without an option.                                                                  |
-| `/stats period:Yesterday`           | Show results from the previous calendar day.                                                         |
-| `/stats period:Last 7 days`         | Show the combined results for today and the previous six calendar days, including a daily breakdown. |
-| `/rank`                             | Current competitive rank and RR, peak tier, last change, today's RR and recent rating changes.       |
-| `/matches limit:5/10/20`            | Latest completed matches, with map, agent, score, K/D/A and available RR. Default: 5.                |
-| `/performance period:Last 7 days`   | K/D/A totals, K/D, ACS, ADR, hit distribution and rounds played.                                     |
-| `/agents period:Last 7 days`        | Agent-specific match counts, records, win rates, K/D and ACS.                                        |
-| `/maps period:Last 7 days`          | Map-specific results and performance, including best and lowest win-rate maps.                       |
-| `/leaderboard type:Current rank`    | Server ranking of explicitly opted-in players, by rank, weekly wins, weekly RR or weekly K/D.        |
-| `/profile period:Last 7 days`       | Account level, region, platform, rank, results, performance and most played agent/best map.          |
-| `/unregister`                       | Unlink your Riot ID and withdraw consent.                                                            |
+| Command                             | Description                                                                                                                                            |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --- |
+| `/setup channel:#valorant`          | Server managers select or change the automatic report channel.                                                                                         |
+| `/setup disable:True`               | Disable automatic reports for this server.                                                                                                             |
+| `/setup`                            | View the current automatic report settings.                                                                                                            |
+| `/register nickname:M1chU tag:#EUW` | Link your own Riot ID to the current Discord server and confirm your consent.                                                                          |
+| `/stats`                            | Show today's match summary in the current channel.                                                                                                     |
+| `/stats period:Today`               | Same as `/stats` without an option.                                                                                                                    |
+| `/stats period:Yesterday`           | Show results from the previous calendar day.                                                                                                           |
+| `/stats period:Last 7 days`         | Show the combined results for today and the previous six calendar days, including a daily breakdown.                                                   | w   |
+| `/rank`                             | Current competitive rank and RR, peak tier, last change, today's RR and recent rating changes.                                                         |
+| `/matches limit:5/10/20`            | Latest completed matches, with map, agent, score, K/D/A and available RR. Default: 5.                                                                  |
+| `/performance period:Last 7 days`   | K/D/A totals, K/D, ACS, ADR, hit distribution and rounds played.                                                                                       |
+| `/agents period:Last 7 days`        | Agent-specific match counts, records, win rates, K/D and ACS.                                                                                          |
+| `/maps period:Last 7 days`          | Map-specific results and performance, including best and lowest win-rate maps.                                                                         |
+| `/leaderboard type:Current rank`    | Server ranking of explicitly opted-in players, by rank, weekly wins, weekly RR or weekly K/D.                                                          |
+| `/profile period:Last 7 days`       | Account level, region, platform, rank, results, performance and most played agent/best map.                                                            |
+| `/privacy share:True`               | Let other members of this server request your individual player reports. Use False to turn sharing off, or omit the option to see the current setting. |
+| `/unregister`                       | Unlink your Riot ID and withdraw consent.                                                                                                              |
 
 The `period` option is optional. It defaults to today for `/stats` and the last seven days for `/performance`, `/agents`, `/maps` and `/profile`. Discord displays three choices; their internal values are `today`, `yesterday`, and `7d`. Both ends of the date range are inclusive. Dates use the `TZ_NAME` time zone (default: `Europe/Warsaw`). For example, on December 18, the last seven days cover December 12–18.
 
 If a server manager configures `/setup channel`, the bot automatically publishes each player linked on that server's previous-day summary between 00:30 and 00:59 local time. Reports are disabled by default on new servers. Published report dates are stored in SQLite to avoid routine duplicates. Match dates are based on the time a match starts. Matches that start before midnight but finish after the automatic report is published may be missing from that report.
 
 By default, the bot counts competitive matches (`MATCH_MODE=competitive`). Set `MATCH_MODE=all` to include matches with a clear two-team outcome. Deathmatch and unfinished matches without an outcome are not counted as wins or losses. Draws are reported separately. Win rate = total wins / (wins + losses + draws), not the average of daily percentages.
+
+## Player lookup update in v0.8.0
+
+All individual report commands now accept an optional `player` string containing a full Riot ID in the format `Name#Tag`. Nicknames containing spaces are supported. Lookup is case-insensitive, uses the Riot ID saved during account linking and is restricted to the current Discord server and configured data source. If a player changes their Riot ID, they should register again with their new ID.
+
+| Example                                        | Result                                                |
+| ---------------------------------------------- | ----------------------------------------------------- |
+| `/stats player:Example#EUW period:Yesterday`   | Yesterday's results for the selected player.          |
+| `/profile player:Example#EUW`                  | The selected player's profile and seven-day overview. |
+| `/matches player:Example#EUW limit:10`         | Their ten latest completed matching games.            |
+| `/rank player:Example#EUW`                     | Their current competitive rank and RR.                |
+| `/performance player:Example#EUW period:Today` | Their performance today.                              |
+| `/agents player:Example#EUW`                   | Their agent statistics.                               |
+| `/maps player:Example#EUW`                     | Their map statistics.                                 |
+
+Omitting `player` preserves the old behavior: the bot shows the caller's own linked profile. The leaderboard and automatic daily reports are unchanged. Report messages are public in the invoking channel.
+
+To respect the original account-owner consent model, the bot does not query arbitrary third-party Riot IDs. The target must have registered their own account on the same server and enabled sharing by running `/privacy share:True`. The caller does not need to register to look up an opted-in target. Sharing is disabled by default, including for previously registered users. It is independent of leaderboard participation, and no new consent is needed to continue using one's own reports.
+
+The account owner can run `/privacy` to see the current setting or `/privacy share:False` to withdraw third-party lookup permission. The bot checks current consent and Discord membership before retrieving and again before publishing the report. Earlier Discord messages remain visible. Re-registering the same account preserves the setting; changing the Riot account or the data source resets it. Sharing does not change automatic reports or the leaderboard.
+
+### Upgrade from v0.7.0
+
+Back up the existing SQLite database with the bot stopped. Replace only the code files, preserving `.env` and the database directory. The bot adds a sharing column without changing existing linked accounts, report channels, leaderboard participation or sent-report records. No new environment variables or API keys are needed.
+
+Run:
+
+```bash
+npm ci
+npm test
+npm run commands
+```
+
+Deploy the updated code and restart the bot on the existing host. Registering the new global command definitions is required so Discord offers the new `player` option and `/privacy` command.
 
 ## Multi-server update in v0.7.0
 
@@ -37,7 +72,7 @@ A single process and a single SQLite database serve multiple Discord servers. Th
 - The selected channel must belong to the same server and the bot must have View Channel, Send Messages and Embed Links permissions there. Invalid channels are rejected.
 - Accounts, leaderboard participation, report settings and delivered-report records are all scoped by Discord server ID. The same Discord and Riot account can be linked on multiple servers independently. Users must consent on each server, and unlinking affects only the current server. Removing the bot from a server while it is online removes that server's settings and linked records.
 - Automatic reports use the selected channel on each server; manually requested reports still appear in the channel in which a command is invoked. The time zone, match mode, platform, API key and API request queue are shared across the bot. All server reports use the global 00:30 schedule in `TZ_NAME`. The amount of work is constrained by API rate limits.
-- All eleven slash commands are registered globally for guild installations, not in DMs. The bot uses the same token and application ID on every server. No extra bot instance is necessary.
+- All slash commands are registered globally for guild installations, not in DMs. The bot uses the same token and application ID on every server. No extra bot instance is necessary.
 - The HenrikDev integration remains for authorized private testing only. Multi-server support does not authorize public distribution or replace Riot Sign On.
 
 ### Upgrade from v0.6.0
@@ -73,7 +108,7 @@ All seven analytics commands are implemented alongside the expanded `/stats` and
    npm run commands
    ```
 
-   The last command is required after changes to slash command definitions. In v0.7.0 it registers the full set of eleven commands globally.
+   The last command is required after changes to slash command definitions. In v0.7.0 it registers the full command set globally.
 
 4. Start the updated bot with `npm start`, or deploy the updated files through your existing GitHub-connected host and restart the service. Ensure only one instance of the bot runs and the persistent SQLite directory survives deployments.
 5. The migration preserves linked accounts, prior consent scopes and sent-report records. Users who already consented to detailed statistics in v0.5.0 can use the new individual commands immediately. Older basic-only registrations can still use basic `/stats`; register again to enable detailed reporting. To join the leaderboard, each participant must choose the optional leaderboard consent.
@@ -254,7 +289,7 @@ Pagination and match parsing are covered by mock response tests. The visual upda
 
 ### Stored data
 
-The SQLite database stores server IDs, their selected report channel IDs, the linked Discord ID, PUUID, player name, tag, region, data source, consent timestamp, consent version, leaderboard opt-in, and report delivery records, scoped to each server. It does not store full match history or the details of other players.
+The SQLite database stores server IDs, their selected report channel IDs, the linked Discord ID, PUUID, player name, tag, region, data source, consent timestamp, consent version, leaderboard opt-in, individual-statistics sharing opt-in, and report delivery records, scoped to each server. It does not store full match history or the details of other players.
 
 Unlinking deletes the account association on the current server but does not delete messages already posted on Discord. Keep the database in a directory accessible only to the bot owner or service user. The bot checks current server membership before publishing an automatic report. Official Riot access requires replacing the experimental adapter and the self-declared ownership confirmation with authenticated RSO linking.
 
@@ -303,6 +338,7 @@ valorant-daily-bot/
     embeds.js                Branded reports and status message formatting
     guild-setup.js           Guild permissions and report channel configuration
     performance.js           Match-level metrics, rank and RR normalization
+    player-lookup.js         Server-scoped Riot ID lookup and sharing checks
     provider.js              Demo and experimental HenrikDev data providers
     report-embeds.js         Analytics command message formatting
     report-service.js        Analytics report orchestration
@@ -334,4 +370,4 @@ If you use systemd, restart the service after updating instead of starting anoth
 
 ## 7. Release status
 
-All 49 local tests pass, including the original match, date, reporting and consent tests, and new command definitions, analytics embeds, rating and account endpoints, cache behavior, coverage warnings, leaderboard ordering, opt-in checks, multi-server isolation, global command definitions, legacy migration and per-server report delivery. This release has been verified using deterministic demo data and mocked API responses. The new features have not been tested with live Discord or HenrikDev credentials and have not been deployed by this release process.
+All 56 local tests pass, including the original match, date, reporting and consent tests, and new command definitions, analytics embeds, rating and account endpoints, cache behavior, coverage warnings, leaderboard ordering, opt-in checks, multi-server isolation, global command definitions, legacy migration, per-server report delivery, player-target resolution and sharing consent checks. This release has been verified using deterministic demo data and mocked API responses. The new features have not been tested with live Discord or HenrikDev credentials and have not been deployed by this release process.
